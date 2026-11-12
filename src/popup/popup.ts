@@ -14,12 +14,18 @@ interface ShowPayload {
   layout: string;
   iconSize: string;
   animation: boolean;
+  keyboardMode: boolean;
+  highlight: number;
   selection: {
     isUrl: boolean;
     isEmail: boolean;
     isFilePath: boolean;
     clipboardHasText: boolean;
   };
+}
+
+interface HighlightPayload {
+  index: number;
 }
 
 // 单色线性图标（currentColor）
@@ -41,6 +47,13 @@ const bar = document.getElementById("bar") as HTMLDivElement;
 
 async function main() {
   await listen<ShowPayload>("popup://show", (ev) => render(ev.payload));
+  await listen<HighlightPayload>("popup://highlight", (ev) => setHighlight(ev.payload.index));
+}
+
+/** 键盘模式高亮：只保留一个 .active。 */
+function setHighlight(index: number) {
+  const items = bar.querySelectorAll<HTMLButtonElement>(".action");
+  items.forEach((el, i) => el.classList.toggle("active", i === index));
 }
 
 function render(p: ShowPayload) {

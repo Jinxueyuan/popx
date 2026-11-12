@@ -3,8 +3,10 @@
 //! 由 detector 线程调用，窗口操作（show/hide/set_position）由 Tauri 转发到主线程，可跨线程调用。
 
 use crate::actions::{self, ActionDef, SelectionCtx};
+use crate::hooks::POPUP;
 use crate::selection::geometry::{self, Monitor};
 use crate::state::{AppState, SelectionCapture};
+use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager};
 
 /// 动作条尺寸（横排）：每个动作 36（32 图标 + 4 间隔）+ 左右各 4 内边距。
@@ -60,7 +62,12 @@ pub fn init(app: &tauri::AppHandle) {
 }
 
 /// 显示选区动作弹条（detector 线程调用，窗口操作线程安全）。
-pub fn show(app: &tauri::AppHandle, selection: &SelectionCapture, anchor: (i32, i32)) {
+pub fn show(
+    app: &tauri::AppHandle,
+    selection: &SelectionCapture,
+    anchor: (i32, i32),
+    keyboard_mode: bool,
+) {
     let cfg = app.state::<AppState>().config();
     let ctx = SelectionCtx {
         is_url: actions::is_url(&selection.text),
@@ -70,7 +77,7 @@ pub fn show(app: &tauri::AppHandle, selection: &SelectionCapture, anchor: (i32, 
         has_selection: true,
     };
     let actions = actions::effective_actions(&cfg, &ctx);
-    show_actions(app, actions, Some(selection), anchor);
+    show_actions(app, actions, Some(selection), anchor, keyboard_mode);
 }
 
 /// 长按粘贴弹条：只显示「粘贴 / 更多」；剪贴板无文本时不弹。
@@ -83,7 +90,7 @@ pub fn show_paste_bar(app: &tauri::AppHandle, anchor: (i32, i32)) {
         .into_iter()
         .filter(|a| a.id == "builtin::paste" || a.id == "builtin::more")
         .collect();
-    show_actions(app, actions, None, anchor);
+    show_actions(app, actions, None, anchor, false);
 }
 
 /// 显示给定动作列表；空列表直接返回。
@@ -92,6 +99,7 @@ fn show_actions(
     actions: Vec<ActionDef>,
     selection: Option<&SelectionCapture>,
     anchor: (i32, i32),
+    keyboard_mode: bool,
 ) {
     if actions.is_empty() {
         return;
@@ -144,14 +152,25 @@ fn show_actions(
         })
         .collect();
 
+    // 键盘回调消费的 hotkey 表（大写字母 vk → 动作序号）
+    let hotkeys: Vec<(u8, usize)> = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| a.hotkey.map(|c| (c.to_ascii_uppercase() as u8, i)))
+        .collect();
+
     {
         let state = app.state::<AppState>();
-        state
-            .popup_visible
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        state.popup_visible.store(true, Ordering::Relaxed);
+        state.popup_highlight.store(0, Ordering::Relaxed);
         *state.popup_rect.lock() = (pos.0, pos.1, pos.0 + w, pos.1 + h);
         *state.popup_actions.lock() = actions;
     }
+
+    // 键盘回调只读快照：先写表再置 visible，避免回调看到弹条可见但表为空。
+    *POPUP.hotkeys.lock() = hotkeys;
+    POPUP.keyboard_mode.store(keyboard_mode, Ordering::Relaxed);
+    POPUP.visible.store(true, Ordering::Relaxed);
 
     let (is_url, is_email, is_file_path) = match selection {
         Some(s) => (
@@ -168,6 +187,8 @@ fn show_actions(
         "layout": cfg.appearance.popup_layout,
         "iconSize": cfg.appearance.icon_size,
         "animation": cfg.appearance.animation,
+        "keyboardMode": keyboard_mode,
+        "highlight": 0,
         "selection": {
             "isUrl": is_url,
             "isEmail": is_email,
@@ -186,6 +207,11 @@ fn show_actions(
 
 /// 隐藏弹条。
 pub fn hide(app: &tauri::AppHandle) {
+    // 先清快照，避免隐藏过程中键盘回调仍按陈旧表吞键。
+    POPUP.visible.store(false, Ordering::Relaxed);
+    POPUP.keyboard_mode.store(false, Ordering::Relaxed);
+    POPUP.hotkeys.lock().clear();
+
     match app.get_webview_window("popup") {
         Some(win) => {
             if let Err(e) = win.hide() {
@@ -196,7 +222,7 @@ pub fn hide(app: &tauri::AppHandle) {
     }
     app.state::<AppState>()
         .popup_visible
-        .store(false, std::sync::atomic::Ordering::Relaxed);
+        .store(false, Ordering::Relaxed);
 }
 
 /// 点所在显示器的物理矩形与工作区。

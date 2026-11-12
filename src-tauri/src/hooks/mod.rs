@@ -2,9 +2,11 @@ pub mod keyboard;
 pub mod mouse;
 
 use std::io;
-use std::sync::mpsc::{self, Sender};
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Sender};
 
+use parking_lot::Mutex;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -13,6 +15,32 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// 钩子回调发事件的全局 Sender（回调内不做任何阻塞操作，直接 send 到无界队列）。
 pub(crate) static TX: OnceLock<Sender<HookEvent>> = OnceLock::new();
+
+/// 弹条状态快照（popup 线程维护，键盘回调只读）。
+///
+/// 键盘回调必须立即决定是否吞键，不能等 detector 线程往返，所以状态放这里：
+/// 回调内只做原子读 + 短 Mutex lock（只有弹条显示/隐藏时才会写）。
+pub struct PopupSnapshot {
+    pub visible: AtomicBool,
+    /// 热键唤起后为 true：方向键/回车才生效
+    pub keyboard_mode: AtomicBool,
+    /// 当前动作 hotkey 表（大写字母 vk → 动作序号），弹条显示时更新
+    pub hotkeys: Mutex<Vec<(u8, usize)>>,
+}
+
+pub static POPUP: PopupSnapshot = PopupSnapshot {
+    visible: AtomicBool::new(false),
+    keyboard_mode: AtomicBool::new(false),
+    hotkeys: Mutex::new(Vec::new()),
+};
+
+/// 回调外的线程投递事件（接收端已 drop 时静默丢弃）。
+pub(crate) fn try_send_event(ev: HookEvent) {
+    if let Some(tx) = TX.get() {
+        // 无界队列，send 不会阻塞。
+        let _ = tx.send(ev);
+    }
+}
 
 /// 定时重装钩子的定时器 id 与周期（10 分钟，对抗系统静默摘钩）
 const TIMER_ID: usize = 1;
@@ -23,6 +51,8 @@ const REHOOK_INTERVAL_MS: u32 = 600_000;
 pub enum HookEvent {
     Mouse(MouseEvent),
     Keyboard(KeyboardEvent),
+    /// 唤起热键（Ctrl+Shift+P 等）：立即对当前前台窗口采集出条
+    Summon,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -33,8 +63,7 @@ pub struct MouseEvent {
     /// GetTickCount() 时基（与 `GetTickCount`/`MSLLHOOKSTRUCT::time` 一致）
     pub time_ms: u32,
     pub injected: bool,
-    /// M4（shift 点击触发）使用；当前配置项只支持 ctrl/alt 抑制
-    #[allow(dead_code)]
+    /// Shift+点击扩展选区触发（M4b）
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,

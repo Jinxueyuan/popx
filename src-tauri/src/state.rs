@@ -45,6 +45,8 @@ pub struct AppState {
     pub popup_rect: Mutex<(i32, i32, i32, i32)>,
     /// 当前弹条展示的动作（M4b 键盘控制用）
     pub popup_actions: Mutex<Vec<crate::actions::ActionDef>>,
+    /// 弹条键盘模式下的高亮序号（M4b；显示时重置 0）
+    pub popup_highlight: std::sync::atomic::AtomicUsize,
 }
 
 impl AppState {

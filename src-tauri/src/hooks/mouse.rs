@@ -1,4 +1,4 @@
-use super::{HookEvent, MouseEvent, MouseKind, TX};
+use super::{HookEvent, MouseEvent, MouseKind, try_send_event};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
@@ -38,19 +38,16 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         )
     };
 
-    if let Some(tx) = TX.get() {
-        // 无界队列，send 不会阻塞；接收端已 drop 时失败即丢。
-        let _ = tx.send(HookEvent::Mouse(MouseEvent {
-            kind,
-            x: info.pt.x,
-            y: info.pt.y,
-            time_ms: info.time,
-            injected,
-            shift,
-            ctrl,
-            alt,
-        }));
-    }
+    try_send_event(HookEvent::Mouse(MouseEvent {
+        kind,
+        x: info.pt.x,
+        y: info.pt.y,
+        time_ms: info.time,
+        injected,
+        shift,
+        ctrl,
+        alt,
+    }));
 
     // SAFETY: 透传给后续钩子链。
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

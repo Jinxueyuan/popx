@@ -58,6 +58,11 @@ body {
   background: rgba(255, 255, 255, 0.22);
 }
 
+/* 键盘模式高亮（←/→ 切换） */
+.action.active {
+  background: rgba(255, 255, 255, 0.2);
+}
+
 .action svg {
   width: 18px;
   height: 18px;

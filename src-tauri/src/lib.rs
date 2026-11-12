@@ -3,6 +3,7 @@ mod clipboard;
 mod commands;
 mod config;
 mod hooks;
+mod hotkey;
 mod input;
 mod popup;
 mod selection;
@@ -49,6 +50,7 @@ pub fn run() {
                 std::fs::create_dir_all(util::config_dir()).ok();
                 config::save(&util::config_file(), &cfg).ok();
             }
+            let summon_hotkey = cfg.hotkey.summon.clone();
             app.manage(AppState {
                 config: parking_lot::RwLock::new(Arc::new(cfg)),
                 config_path: util::config_file(),
@@ -59,6 +61,7 @@ pub fn run() {
                 popup_visible: std::sync::atomic::AtomicBool::new(false),
                 popup_rect: parking_lot::Mutex::new((0, 0, 0, 0)),
                 popup_actions: parking_lot::Mutex::new(Vec::new()),
+                popup_highlight: std::sync::atomic::AtomicUsize::new(0),
             });
             tray::init(app.handle())?;
             popup::init(app.handle());
@@ -69,6 +72,9 @@ pub fn run() {
             // HookHandle 必须在整个进程生命周期内存活（drop 会停钩子），交给 tauri state 保活
             app.manage(hooks::HookState(hook_handle));
             selection::start_detector(app.handle().clone(), rx);
+
+            // 唤起热键（Ctrl+Shift+P）：解析失败/被占用只告警，不影响启动
+            hotkey::start(&summon_hotkey);
 
             if first_run {
                 settings_window::show(app.handle());

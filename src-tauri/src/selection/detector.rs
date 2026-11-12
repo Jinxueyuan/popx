@@ -18,6 +18,8 @@ pub struct DetectorParams {
     pub double_click_size: i32,
     /// 长按触发时间（ms）
     pub long_press_ms: u32,
+    /// Shift+单击是否识别为扩展选区触发
+    pub shift_click: bool,
 }
 
 impl DetectorParams {
@@ -42,6 +44,8 @@ impl DetectorParams {
             double_click_time_ms: if dc_time == 0 { 500 } else { dc_time },
             double_click_size: dc_w.max(dc_h).max(4),
             long_press_ms: 500,
+            // 由 selection::run 按 config.trigger.shift_click 覆盖
+            shift_click: false,
         }
     }
 }
@@ -52,6 +56,8 @@ pub enum Gesture {
     DoubleClick { up: Point },
     TripleClick { up: Point },
     LongPress { point: Point },
+    /// Shift+单击（扩展选区触发）
+    ShiftClick { up: Point },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -148,6 +154,11 @@ impl Detector {
                 let dist = chebyshev(up, down).max(move_dist);
                 if dist >= self.params.drag_threshold_px {
                     return Output::Gesture(Gesture::Drag { up });
+                }
+
+                // Shift+单击：独立手势，不进连击链（last_click 不更新）
+                if self.params.shift_click && ev.shift {
+                    return Output::Gesture(Gesture::ShiftClick { up });
                 }
 
                 // 视为一次 click：连击链计数
@@ -249,6 +260,7 @@ mod tests {
             double_click_time_ms: 500,
             double_click_size: 8,
             long_press_ms: 500,
+            shift_click: false,
         }
     }
 
@@ -268,6 +280,23 @@ mod tests {
     fn click(d: &mut Detector, x: i32, y: i32, t: u32) -> Output {
         d.on_mouse(&ev(MouseKind::LButtonDown, x, y, t), false, None, false);
         d.on_mouse(&ev(MouseKind::LButtonUp, x, y, t + 10), false, None, false)
+    }
+
+    /// Shift 按住的单击（down/up 都带 shift）。
+    fn shift_click(d: &mut Detector, x: i32, y: i32, t: u32) -> Output {
+        let mut down = ev(MouseKind::LButtonDown, x, y, t);
+        down.shift = true;
+        let mut up = ev(MouseKind::LButtonUp, x, y, t + 10);
+        up.shift = true;
+        d.on_mouse(&down, false, None, false);
+        d.on_mouse(&up, false, None, false)
+    }
+
+    fn params_with_shift_click() -> DetectorParams {
+        DetectorParams {
+            shift_click: true,
+            ..params()
+        }
     }
 
     #[test]
@@ -394,5 +423,42 @@ mod tests {
         };
         assert_eq!(d.on_key(&k, true), Output::DismissPopup);
         assert_eq!(d.on_key(&k, false), Output::None);
+    }
+
+    #[test]
+    fn shift_click_enabled_emits_gesture() {
+        let mut d = Detector::new(params_with_shift_click());
+        assert_eq!(
+            shift_click(&mut d, 100, 100, 1000),
+            Output::Gesture(Gesture::ShiftClick {
+                up: Point { x: 100, y: 100 }
+            })
+        );
+    }
+
+    #[test]
+    fn shift_click_disabled_is_plain_click() {
+        let mut d = Detector::new(params());
+        assert_eq!(shift_click(&mut d, 100, 100, 1000), Output::None);
+    }
+
+    #[test]
+    fn shift_click_does_not_break_double_click_chain() {
+        let mut d = Detector::new(params_with_shift_click());
+        // shift 单击独立成手势
+        assert_eq!(
+            shift_click(&mut d, 100, 100, 1000),
+            Output::Gesture(Gesture::ShiftClick {
+                up: Point { x: 100, y: 100 }
+            })
+        );
+        // 后续普通两次点击仍能连成双击（shift 单击没进连击链）
+        assert_eq!(click(&mut d, 100, 100, 2000), Output::None);
+        assert_eq!(
+            click(&mut d, 101, 100, 2100),
+            Output::Gesture(Gesture::DoubleClick {
+                up: Point { x: 101, y: 100 }
+            })
+        );
     }
 }

@@ -39,7 +39,6 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn run_action(app: AppHandle, id: String) -> Result<(), String> {
     crate::popup::hide(&app);
-    let sel = app.state::<AppState>().last_selection.lock().clone();
     let action = app
         .state::<AppState>()
         .popup_actions
@@ -49,11 +48,20 @@ pub fn run_action(app: AppHandle, id: String) -> Result<(), String> {
         .cloned()
         .ok_or_else(|| format!("unknown action: {id}"))?;
 
+    run_action_by_def(&app, &action);
+    Ok(())
+}
+
+/// 按动作定义执行（键盘热键/高亮回车与前端点击共用）。弹条由调用方负责隐藏。
+pub fn run_action_by_def(app: &AppHandle, action: &crate::actions::ActionDef) {
+    let sel = app.state::<AppState>().last_selection.lock().clone();
+    let app = app.clone();
+    let action = action.clone();
+
     // insertion 的 sleep 序列不能阻塞主线程
     std::thread::spawn(move || {
         if let Err(e) = crate::actions::execute(&app, &action, sel.as_ref()) {
             tracing::warn!("action {} failed: {e}", action.id);
         }
     });
-    Ok(())
 }

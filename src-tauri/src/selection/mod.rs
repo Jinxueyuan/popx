@@ -6,13 +6,15 @@ pub mod exclude;
 pub mod geometry;
 pub mod uia;
 
-use crate::hooks::HookEvent;
+use crate::hooks::{HookEvent, KeyboardEvent, POPUP};
 use crate::state::{AppState, SelectionCapture, TriggerRecord};
 use detector::{Detector, DetectorParams, Gesture, Output};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 /// 兜底超时：既决定长按检查的粒度，也避免线程永久阻塞在 recv 上。
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -38,6 +40,7 @@ fn run(app: tauri::AppHandle, rx: mpsc::Receiver<HookEvent>) {
         let cfg = app.state::<AppState>().config();
         let mut params = DetectorParams::from_system(1.0); // DPI scale 1.0，M3 接显示器 DPI
         params.long_press_ms = if cfg.trigger.long_press { 500 } else { u32::MAX };
+        params.shift_click = cfg.trigger.shift_click;
         (Detector::new(params), cfg.trigger.modifier_suppress.clone())
     };
 
@@ -62,9 +65,13 @@ fn run(app: tauri::AppHandle, rx: mpsc::Receiver<HookEvent>) {
                 handle_output(&app, detector.on_mouse(&ev, visible, rect, suppressed));
             }
             Ok(HookEvent::Keyboard(ev)) => {
-                let visible = app.state::<AppState>().popup_visible.load(Ordering::Relaxed);
-                handle_output(&app, detector.on_key(&ev, visible));
+                // 弹条不可见时键盘与弹条无关，直接忽略。
+                if !app.state::<AppState>().popup_visible.load(Ordering::Relaxed) {
+                    continue;
+                }
+                handle_popup_key(&app, &mut detector, ev);
             }
+            Ok(HookEvent::Summon) => summon(&app),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 handle_output(&app, detector.on_timeout(get_tick()));
             }
@@ -84,6 +91,95 @@ fn handle_output(app: &tauri::AppHandle, out: Output) {
     }
 }
 
+/// 弹条可见时的键盘事件处理（钩子已决定是否吞键，这里只做副作用）。
+fn handle_popup_key(app: &tauri::AppHandle, detector: &mut Detector, ev: KeyboardEvent) {
+    if ev.injected {
+        return;
+    }
+    let keyboard_mode = POPUP.keyboard_mode.load(Ordering::Relaxed);
+    match ev.vk {
+        // Esc：关闭弹条
+        0x1B => {
+            crate::popup::hide(app);
+            tracing::debug!("popup: esc → hide");
+        }
+        // 字母：命中 hotkey 才执行（未命中的字母钩子已透传，这里只关弹条）
+        0x41..=0x5A => {
+            let index = POPUP
+                .hotkeys
+                .lock()
+                .iter()
+                .find(|(letter, _)| u32::from(*letter) == ev.vk)
+                .map(|(_, index)| *index);
+            match index {
+                Some(index) => run_action_by_index(app, index),
+                None => crate::popup::hide(app),
+            }
+        }
+        // 回车：执行当前高亮项
+        0x0D if keyboard_mode => {
+            let index = app
+                .state::<AppState>()
+                .popup_highlight
+                .load(Ordering::Relaxed);
+            run_action_by_index(app, index);
+        }
+        // 方向键：左右/上下移动高亮（环绕）
+        0x25..=0x28 if keyboard_mode => move_highlight(app, ev.vk),
+        // 其他键（含未开键盘模式的方向键/回车）→ 原 Dismiss 语义
+        _ => handle_output(app, detector.on_key(&ev, true)),
+    }
+}
+
+/// 按动作序号执行（超出范围忽略）。
+fn run_action_by_index(app: &tauri::AppHandle, index: usize) {
+    let action = app
+        .state::<AppState>()
+        .popup_actions
+        .lock()
+        .get(index)
+        .cloned();
+    match action {
+        Some(action) => {
+            crate::popup::hide(app);
+            crate::commands::run_action_by_def(app, &action);
+        }
+        None => crate::popup::hide(app),
+    }
+}
+
+/// 移动高亮：左/上 -1，右/下 +1，环绕。
+fn move_highlight(app: &tauri::AppHandle, vk: u32) {
+    let len = app.state::<AppState>().popup_actions.lock().len();
+    if len == 0 {
+        return;
+    }
+    let delta: isize = match vk {
+        0x25 | 0x26 => -1,
+        _ => 1,
+    };
+    let state = app.state::<AppState>();
+    let current = state.popup_highlight.load(Ordering::Relaxed).min(len - 1);
+    let next = (current as isize + delta).rem_euclid(len as isize) as usize;
+    state.popup_highlight.store(next, Ordering::Relaxed);
+    if let Err(e) = app.emit_to("popup", "popup://highlight", serde_json::json!({ "index": next })) {
+        tracing::warn!("popup: emit highlight failed: {e}");
+    }
+}
+
+/// 唤起热键：对当前前台窗口立即采集出条（键盘控制模式）。
+fn summon(app: &tauri::AppHandle) {
+    // SAFETY: GetCursorPos 只读填充本栈 POINT；失败时保留 (0,0)。
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    tracing::debug!("summon: capture at ({}, {})", pt.x, pt.y);
+    if !capture_and_show(app, (pt.x, pt.y), true) {
+        tracing::debug!("summon: nothing captured, popup not shown");
+    }
+}
+
 fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
     let cfg = app.state::<AppState>().config();
 
@@ -99,6 +195,7 @@ fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
         Gesture::Drag { .. } => cfg.trigger.drag,
         Gesture::DoubleClick { .. } => cfg.trigger.double_click,
         Gesture::TripleClick { .. } => cfg.trigger.triple_click,
+        Gesture::ShiftClick { .. } => cfg.trigger.shift_click,
         Gesture::LongPress { .. } => unreachable!("long press 已在上面返回"),
     };
     if !enabled {
@@ -108,16 +205,28 @@ fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
 
     // 弹条锚点：手势抬起点（长按用按下点，已提前返回）
     let anchor = match gesture {
-        Gesture::Drag { up } | Gesture::DoubleClick { up } | Gesture::TripleClick { up } => {
-            (up.x, up.y)
-        }
+        Gesture::Drag { up }
+        | Gesture::DoubleClick { up }
+        | Gesture::TripleClick { up }
+        | Gesture::ShiftClick { up } => (up.x, up.y),
         Gesture::LongPress { point } => (point.x, point.y),
     };
+
+    capture_and_show(app, anchor, false);
+}
+
+/// 排除检查 → 采集（含剪贴板回退）→ 出条。返回是否真的弹出了弹条。
+fn capture_and_show(
+    app: &tauri::AppHandle,
+    anchor: (i32, i32),
+    keyboard_mode: bool,
+) -> bool {
+    let cfg = app.state::<AppState>().config();
 
     let info = match exclude::check(app) {
         exclude::Outcome::NoWindow => {
             record(app, "?", "no-window");
-            return;
+            return false;
         }
         exclude::Outcome::Exclude(reason) => {
             tracing::debug!("selection excluded: {reason:?}");
@@ -125,7 +234,7 @@ fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
                 .map(|i| i.exe)
                 .unwrap_or_else(|| "?".to_string());
             record(app, &exe, &format!("excluded({})", reason.short()));
-            return;
+            return false;
         }
         exclude::Outcome::Allow(info) => info,
     };
@@ -133,25 +242,39 @@ fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
     push_recent_app(app, &info.exe);
 
     match uia::capture(UIA_DEADLINE) {
-        uia::UiaOutcome::Captured(c) => on_captured(app, c.text, c.rects, "uia", &info.exe, anchor),
+        uia::UiaOutcome::Captured(c) => {
+            on_captured(app, c.text, c.rects, "uia", &info.exe, anchor, keyboard_mode)
+        }
         uia::UiaOutcome::NoSelection => {
             tracing::debug!("no selection (uia)");
             record(app, &info.exe, "no-selection");
+            false
         }
         uia::UiaOutcome::Failed(err) => {
             tracing::debug!("uia failed: {err}");
             if cfg.clipboard.fallback == "never" {
                 record(app, &info.exe, "fallback-disabled");
-                return;
+                return false;
             }
             // 控制台里 Ctrl+C 会直接终止目标进程。
             if exclude::is_console_class(&info.class) {
                 record(app, &info.exe, "console-skip");
-                return;
+                return false;
             }
             match clipboard_copy::try_capture() {
-                Some(text) => on_captured(app, text, Vec::new(), "clipboard", &info.exe, anchor),
-                None => record(app, &info.exe, "fallback-failed"),
+                Some(text) => on_captured(
+                    app,
+                    text,
+                    Vec::new(),
+                    "clipboard",
+                    &info.exe,
+                    anchor,
+                    keyboard_mode,
+                ),
+                None => {
+                    record(app, &info.exe, "fallback-failed");
+                    false
+                }
             }
         }
     }
@@ -164,11 +287,12 @@ fn on_captured(
     source: &'static str,
     process: &str,
     anchor: (i32, i32),
-) {
+    keyboard_mode: bool,
+) -> bool {
     let text = text.trim();
     if text.is_empty() {
         record(app, process, "no-selection");
-        return;
+        return false;
     }
     let text: String = text.chars().take(MAX_TEXT_CHARS).collect();
     let char_count = text.chars().count();
@@ -195,7 +319,8 @@ fn on_captured(
     if delay > 0 {
         std::thread::sleep(Duration::from_millis(u64::from(delay)));
     }
-    crate::popup::show(app, &capture, anchor);
+    crate::popup::show(app, &capture, anchor, keyboard_mode);
+    true
 }
 
 /// 记录一次触发结果。

@@ -1,7 +1,75 @@
+mod commands;
+mod config;
+mod settings_window;
+mod state;
+mod tray;
+mod util;
+
+use state::AppState;
+use std::sync::Arc;
+use tauri::Manager;
+
+fn init_logging() {
+    let log_dir = util::log_dir();
+    std::fs::create_dir_all(&log_dir).ok();
+    let appender = tracing_appender::rolling::daily(&log_dir, "popx.log");
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_writer(appender)
+        .with_ansi(false)
+        .init();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_logging();
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            settings_window::show(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let (cfg, first_run) = config::load(&util::config_file());
+            if first_run {
+                // 首启：创建配置目录并落盘一份默认配置
+                std::fs::create_dir_all(util::config_dir()).ok();
+                config::save(&util::config_file(), &cfg).ok();
+            }
+            app.manage(AppState {
+                config: parking_lot::RwLock::new(Arc::new(cfg)),
+                config_path: util::config_file(),
+                first_run,
+            });
+            tray::init(app.handle())?;
+            if first_run {
+                settings_window::show(app.handle());
+            }
+            tracing::info!("popx started (first_run={first_run})");
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // settings 窗口关闭 → 隐藏（保 WebView 常驻）
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "settings" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_config,
+            commands::set_config,
+            commands::get_autostart,
+            commands::set_autostart
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

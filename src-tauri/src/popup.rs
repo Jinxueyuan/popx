@@ -76,7 +76,11 @@ pub fn show(
         clipboard_has_text: crate::clipboard::has_text(),
         has_selection: true,
     };
-    let actions = actions::effective_actions(&cfg, &ctx);
+    let actions = {
+        let state = app.state::<AppState>();
+        let registry = state.extensions.lock();
+        actions::effective_actions(&cfg, &registry, &ctx)
+    };
     show_actions(app, actions, Some(selection), anchor, keyboard_mode);
 }
 

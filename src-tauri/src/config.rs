@@ -59,6 +59,9 @@ pub struct HotkeyConfig {
 pub struct ActionsConfig {
     pub disabled: Vec<String>,
     pub order: Vec<String>, // 空 = 默认顺序
+    /// 被停用的扩展 id（默认空）
+    #[serde(default)]
+    pub disabled_extensions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -174,6 +177,7 @@ impl Default for ActionsConfig {
                 "builtin::title".into(),
             ],
             order: Vec::new(),
+            disabled_extensions: Vec::new(),
         }
     }
 }

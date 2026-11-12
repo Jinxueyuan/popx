@@ -1,6 +1,7 @@
 //! 动作引擎：内置动作定义、配置驱动的启停/排序、上下文过滤与执行。
 
 use crate::config::Config;
+use crate::extensions::{ext_enabled, qualified_id, Registry};
 use crate::state::{AppState, SelectionCapture};
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
@@ -32,14 +33,26 @@ pub enum ActionKind {
     CaseUpper,
     CaseLower,
     CaseTitle,
+    /// 扩展：URL 模板（{selection} 会被 URL 编码后替换）
+    Url {
+        template: String,
+    },
+    /// 扩展：外部命令
+    Command {
+        program: String,
+        args: Vec<String>,
+        work_dir: Option<std::path::PathBuf>,
+        stdin: bool,
+        output: String,
+    },
     More,
 }
 
 #[derive(Debug, Clone)]
 pub struct ActionDef {
-    pub id: &'static str,
-    pub icon: &'static str,
-    pub title: &'static str,
+    pub id: String,
+    pub icon: String,
+    pub title: String,
     /// 弹条可见时直按执行（小写字母）
     pub hotkey: Option<char>,
     pub kind: ActionKind,
@@ -49,18 +62,18 @@ pub struct ActionDef {
 /// 默认动作集（顺序即默认顺序）。
 pub fn default_actions() -> Vec<ActionDef> {
     vec![
-        ActionDef { id: "builtin::copy", icon: "copy", title: "复制", hotkey: Some('c'), kind: ActionKind::Copy, context: ContextReq::IfNotEmpty },
-        ActionDef { id: "builtin::cut", icon: "cut", title: "剪切", hotkey: Some('x'), kind: ActionKind::Cut, context: ContextReq::IfNotEmpty },
-        ActionDef { id: "builtin::paste", icon: "paste", title: "粘贴", hotkey: Some('v'), kind: ActionKind::Paste, context: ContextReq::IfClipboardText },
-        ActionDef { id: "builtin::open_link", icon: "link", title: "打开链接", hotkey: Some('l'), kind: ActionKind::OpenLink, context: ContextReq::IfUrl },
-        ActionDef { id: "builtin::open_folder", icon: "folder", title: "打开文件夹", hotkey: Some('f'), kind: ActionKind::OpenFolder, context: ContextReq::IfFilePath },
-        ActionDef { id: "builtin::mailto", icon: "mail", title: "发送邮件", hotkey: Some('m'), kind: ActionKind::MailTo, context: ContextReq::IfEmail },
-        ActionDef { id: "builtin::search", icon: "search", title: "Google 搜索", hotkey: Some('s'), kind: ActionKind::Search, context: ContextReq::IfNotEmpty },
+        ActionDef { id: "builtin::copy".into(), icon: "copy".into(), title: "复制".into(), hotkey: Some('c'), kind: ActionKind::Copy, context: ContextReq::IfNotEmpty },
+        ActionDef { id: "builtin::cut".into(), icon: "cut".into(), title: "剪切".into(), hotkey: Some('x'), kind: ActionKind::Cut, context: ContextReq::IfNotEmpty },
+        ActionDef { id: "builtin::paste".into(), icon: "paste".into(), title: "粘贴".into(), hotkey: Some('v'), kind: ActionKind::Paste, context: ContextReq::IfClipboardText },
+        ActionDef { id: "builtin::open_link".into(), icon: "link".into(), title: "打开链接".into(), hotkey: Some('l'), kind: ActionKind::OpenLink, context: ContextReq::IfUrl },
+        ActionDef { id: "builtin::open_folder".into(), icon: "folder".into(), title: "打开文件夹".into(), hotkey: Some('f'), kind: ActionKind::OpenFolder, context: ContextReq::IfFilePath },
+        ActionDef { id: "builtin::mailto".into(), icon: "mail".into(), title: "发送邮件".into(), hotkey: Some('m'), kind: ActionKind::MailTo, context: ContextReq::IfEmail },
+        ActionDef { id: "builtin::search".into(), icon: "search".into(), title: "Google 搜索".into(), hotkey: Some('s'), kind: ActionKind::Search, context: ContextReq::IfNotEmpty },
         // 大小写转换默认禁用（config 默认 disabled 列表），用户可启用
-        ActionDef { id: "builtin::upper", icon: "upper", title: "大写", hotkey: Some('u'), kind: ActionKind::CaseUpper, context: ContextReq::IfNotEmpty },
-        ActionDef { id: "builtin::lower", icon: "lower", title: "小写", hotkey: Some('o'), kind: ActionKind::CaseLower, context: ContextReq::IfNotEmpty },
-        ActionDef { id: "builtin::title", icon: "title", title: "首字母大写", hotkey: Some('t'), kind: ActionKind::CaseTitle, context: ContextReq::IfNotEmpty },
-        ActionDef { id: MORE_ID, icon: "more", title: "更多", hotkey: None, kind: ActionKind::More, context: ContextReq::Always },
+        ActionDef { id: "builtin::upper".into(), icon: "upper".into(), title: "大写".into(), hotkey: Some('u'), kind: ActionKind::CaseUpper, context: ContextReq::IfNotEmpty },
+        ActionDef { id: "builtin::lower".into(), icon: "lower".into(), title: "小写".into(), hotkey: Some('o'), kind: ActionKind::CaseLower, context: ContextReq::IfNotEmpty },
+        ActionDef { id: "builtin::title".into(), icon: "title".into(), title: "首字母大写".into(), hotkey: Some('t'), kind: ActionKind::CaseTitle, context: ContextReq::IfNotEmpty },
+        ActionDef { id: MORE_ID.into(), icon: "more".into(), title: "更多".into(), hotkey: None, kind: ActionKind::More, context: ContextReq::Always },
     ]
 }
 
@@ -74,18 +87,22 @@ pub struct SelectionCtx {
     pub has_selection: bool,
 }
 
-/// 有效动作列表 = 默认集 - disabled + order 重排 + 上下文过滤（"builtin::more" 永远保留在末尾）。
-pub fn effective_actions(cfg: &Config, ctx: &SelectionCtx) -> Vec<ActionDef> {
+/// 有效动作列表 = 默认集 + 扩展动作 - disabled + order 重排 + 上下文过滤
+/// （"builtin::more" 永远保留在末尾）。
+pub fn effective_actions(cfg: &Config, registry: &Registry, ctx: &SelectionCtx) -> Vec<ActionDef> {
     let mut v: Vec<ActionDef> = default_actions()
         .into_iter()
-        .filter(|a| !cfg.actions.disabled.iter().any(|d| d == a.id))
+        .filter(|a| !cfg.actions.disabled.iter().any(|d| d == &a.id))
         .collect();
+
+    // 扩展动作追加在 builtin 之后（扩展自身顺序 = 扫描顺序）
+    v.extend(extension_actions(cfg, registry));
 
     // order 非空：按 order 中出现的 id 排前面，其余保持默认顺序在后。
     if !cfg.actions.order.is_empty() {
         let mut ordered: Vec<ActionDef> = Vec::with_capacity(v.len());
         for id in &cfg.actions.order {
-            if let Some(pos) = v.iter().position(|a| a.id == id.as_str()) {
+            if let Some(pos) = v.iter().position(|a| a.id == *id) {
                 ordered.push(v.remove(pos));
             }
         }
@@ -99,6 +116,60 @@ pub fn effective_actions(cfg: &Config, ctx: &SelectionCtx) -> Vec<ActionDef> {
     // 稳定排序：more 永远最后。
     v.sort_by_key(|a| u8::from(a.id == MORE_ID));
     v
+}
+
+/// 已启用扩展的动作转成运行时 ActionDef；禁用 id 的单个动作也跳过。
+fn extension_actions(cfg: &Config, registry: &Registry) -> Vec<ActionDef> {
+    let mut out = Vec::new();
+    for ext in &registry.extensions {
+        if !ext_enabled(cfg, &ext.manifest.id) {
+            continue;
+        }
+        for a in &ext.manifest.actions {
+            let id = qualified_id(&ext.manifest.id, &a.id);
+            if cfg.actions.disabled.iter().any(|d| d == &id) {
+                continue;
+            }
+            let icon = match a.icon.as_deref() {
+                Some(p) => ext.root.join(p).to_string_lossy().to_string(),
+                None => "ext".to_string(),
+            };
+            let kind = match a.r#type.as_str() {
+                "url" => ActionKind::Url {
+                    template: a.template.clone().unwrap_or_default(),
+                },
+                _ => {
+                    let raw = a.command.clone().unwrap_or_default();
+                    let program = if raw.contains('/') || raw.contains('\\') {
+                        ext.root.join(&raw).to_string_lossy().to_string()
+                    } else {
+                        raw
+                    };
+                    let output = if a.r#type == "insertion" {
+                        "paste".to_string()
+                    } else {
+                        a.output.clone()
+                    };
+                    ActionKind::Command {
+                        program,
+                        args: a.args.clone(),
+                        work_dir: Some(ext.root.clone()),
+                        stdin: a.stdin,
+                        output,
+                    }
+                }
+            };
+            out.push(ActionDef {
+                id,
+                icon,
+                title: a.title.clone(),
+                hotkey: a.hotkey,
+                kind,
+                context: ContextReq::IfNotEmpty,
+            });
+        }
+    }
+    out
 }
 
 fn ctx_allows(req: ContextReq, ctx: &SelectionCtx) -> bool {
@@ -181,11 +252,142 @@ pub fn execute(
             let sel = need_sel()?;
             replace_selection(app, &title_case(&sel.text))
         }
+        ActionKind::Url { template } => {
+            let sel = need_sel()?;
+            let url = template.replace("{selection}", &url_encode(&sel.text));
+            app.opener()
+                .open_url(url, None::<&str>)
+                .map_err(|e| e.to_string())
+        }
+        ActionKind::Command {
+            program,
+            args,
+            work_dir,
+            stdin,
+            output,
+        } => {
+            let sel = need_sel()?;
+            run_command(
+                Some(app),
+                program,
+                args,
+                work_dir.as_deref(),
+                *stdin,
+                output,
+                &sel.text,
+                std::time::Duration::from_secs(10),
+            )
+        }
         ActionKind::More => {
             crate::settings_window::show(app);
             Ok(())
         }
     }
+}
+
+/// 运行扩展命令：写入 stdin（可选）、轮询等待（超时 kill）、按 output 处理 stdout。
+///
+/// `app` 仅在 output=paste 时需要（恢复剪贴板配置）；单测传 None。
+#[allow(clippy::too_many_arguments)]
+fn run_command(
+    app: Option<&tauri::AppHandle>,
+    program: &str,
+    args: &[String],
+    work_dir: Option<&std::path::Path>,
+    stdin: bool,
+    output: &str,
+    text: &str,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    if let Some(dir) = work_dir {
+        cmd.current_dir(dir);
+    }
+    // Windows：不弹控制台窗口
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if stdin {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    if output == "none" {
+        cmd.stdout(Stdio::null());
+    } else {
+        cmd.stdout(Stdio::piped());
+    }
+    cmd.stderr(Stdio::null());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to start command: {e}"))?;
+
+    if stdin {
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(text.as_bytes())
+                .map_err(|e| format!("write stdin failed: {e}"))?;
+            drop(pipe);
+        }
+    }
+
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("command timeout".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("wait command failed: {e}")),
+        }
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("read command output failed: {e}"))?;
+    let stdout = trim_command_output(&out.stdout);
+
+    match output {
+        "clipboard" => {
+            if stdout.is_empty() {
+                return Err("empty output".into());
+            }
+            if !crate::clipboard::set_text(&stdout) {
+                return Err("clipboard set failed".into());
+            }
+            Ok(())
+        }
+        "paste" => {
+            let app = app.ok_or_else(|| "paste requires app handle".to_string())?;
+            replace_selection(app, &stdout)
+        }
+        "notification" => {
+            let head: String = stdout.chars().take(200).collect();
+            tracing::info!("command output: {head}");
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// stdout 转文本：去 UTF-8 BOM 与首尾空白。
+fn trim_command_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_string()
 }
 
 /// insertion：把变换后的文本粘贴回去替换原选区；按配置恢复剪贴板。
@@ -291,15 +493,15 @@ mod tests {
         cfg
     }
 
-    fn ids(actions: &[ActionDef]) -> Vec<&'static str> {
-        actions.iter().map(|a| a.id).collect()
+    fn ids(actions: &[ActionDef]) -> Vec<&str> {
+        actions.iter().map(|a| a.id.as_str()).collect()
     }
 
     #[test]
     fn ctx_filters() {
         let cfg = cfg_with(&[], &[]);
         let ctx = SelectionCtx::default();
-        let actions = effective_actions(&cfg, &ctx);
+        let actions = effective_actions(&cfg, &Registry::default(), &ctx);
         assert_eq!(ids(&actions), vec![MORE_ID]);
     }
 
@@ -311,7 +513,7 @@ mod tests {
             has_selection: false,
             ..Default::default()
         };
-        let actions = effective_actions(&cfg, &ctx);
+        let actions = effective_actions(&cfg, &Registry::default(), &ctx);
         let got = ids(&actions);
         assert!(got.contains(&"builtin::paste"));
         assert!(!got.contains(&"builtin::copy"));
@@ -326,7 +528,7 @@ mod tests {
             has_selection: true,
             ..Default::default()
         };
-        let actions = effective_actions(&cfg, &ctx);
+        let actions = effective_actions(&cfg, &Registry::default(), &ctx);
         assert!(!ids(&actions).contains(&"builtin::cut"));
     }
 
@@ -338,7 +540,7 @@ mod tests {
             clipboard_has_text: true,
             ..Default::default()
         };
-        let actions = effective_actions(&cfg, &ctx);
+        let actions = effective_actions(&cfg, &Registry::default(), &ctx);
         let got = ids(&actions);
         let search = got.iter().position(|id| *id == "builtin::search").unwrap();
         let copy = got.iter().position(|id| *id == "builtin::copy").unwrap();
@@ -358,7 +560,7 @@ mod tests {
             clipboard_has_text: true,
             ..Default::default()
         };
-        let actions = effective_actions(&cfg, &ctx);
+        let actions = effective_actions(&cfg, &Registry::default(), &ctx);
         let got = ids(&actions);
         assert_eq!(got.last(), Some(&MORE_ID));
         // 通过上下文过滤的：copy/cut/paste/search + more
@@ -418,5 +620,47 @@ mod tests {
     #[test]
     fn url_encode_cjk() {
         assert_eq!(url_encode("你好"), "%E4%BD%A0%E5%A5%BD");
+    }
+
+    #[test]
+    fn command_stdin_clipboard() {
+        let _g = crate::clipboard::TEST_LOCK.lock().unwrap();
+        assert!(crate::clipboard::set_text("before"));
+        let args = vec!["/C".to_string(), "findstr".into(), ".*".into()];
+        run_command(
+            None,
+            "cmd.exe",
+            &args,
+            None,
+            true,
+            "clipboard",
+            "hello",
+            std::time::Duration::from_secs(10),
+        )
+        .expect("command should succeed");
+        assert_eq!(crate::clipboard::get_text(), Some("hello".into()));
+    }
+
+    #[test]
+    fn command_timeout_kills() {
+        let args = vec![
+            "/C".to_string(),
+            "ping".into(),
+            "-n".into(),
+            "30".into(),
+            "127.0.0.1".into(),
+        ];
+        let err = run_command(
+            None,
+            "cmd.exe",
+            &args,
+            None,
+            false,
+            "none",
+            "",
+            std::time::Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert!(err.contains("timeout"), "unexpected error: {err}");
     }
 }

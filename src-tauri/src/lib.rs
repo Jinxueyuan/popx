@@ -2,6 +2,7 @@ mod actions;
 mod clipboard;
 mod commands;
 mod config;
+mod extensions;
 mod hooks;
 mod hotkey;
 mod input;
@@ -51,6 +52,12 @@ pub fn run() {
                 config::save(&util::config_file(), &cfg).ok();
             }
             let summon_hotkey = cfg.hotkey.summon.clone();
+            let registry = extensions::scan();
+            tracing::info!(
+                "extensions: {} loaded, {} errors",
+                registry.extensions.len(),
+                registry.errors.len()
+            );
             app.manage(AppState {
                 config: parking_lot::RwLock::new(Arc::new(cfg)),
                 config_path: util::config_file(),
@@ -62,6 +69,7 @@ pub fn run() {
                 popup_rect: parking_lot::Mutex::new((0, 0, 0, 0)),
                 popup_actions: parking_lot::Mutex::new(Vec::new()),
                 popup_highlight: std::sync::atomic::AtomicUsize::new(0),
+                extensions: parking_lot::Mutex::new(registry),
             });
             tray::init(app.handle())?;
             popup::init(app.handle());
@@ -96,7 +104,11 @@ pub fn run() {
             commands::set_config,
             commands::get_autostart,
             commands::set_autostart,
-            commands::run_action
+            commands::run_action,
+            commands::get_extensions,
+            commands::install_extension,
+            commands::uninstall_extension,
+            commands::set_extension_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

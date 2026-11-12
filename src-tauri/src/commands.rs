@@ -1,6 +1,22 @@
 use crate::config::{self, Config};
 use crate::state::AppState;
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
+
+/// 保存配置并同步 state + 通知前端。
+fn save_config_state(app: &AppHandle, new_cfg: Config) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    config::save(&state.config_path, &new_cfg).map_err(|e| e.to_string())?;
+    *state.config.write() = Arc::new(new_cfg.clone());
+    let _ = app.emit("config://changed", &new_cfg);
+    Ok(())
+}
+
+/// 重新扫描扩展目录并写回 state。
+fn rescan_store(app: &AppHandle) {
+    let registry = crate::extensions::scan();
+    *app.state::<AppState>().extensions.lock() = registry;
+}
 
 #[tauri::command]
 pub fn get_config(app: AppHandle) -> Config {
@@ -15,9 +31,8 @@ pub fn set_config(app: AppHandle, patch: serde_json::Value) -> Result<Config, St
     let mut merged = serde_json::to_value(&*current).map_err(|e| e.to_string())?;
     config::deep_merge(&mut merged, &patch);
     let new_cfg: Config = serde_json::from_value(merged).map_err(|e| e.to_string())?;
-    config::save(&state.config_path, &new_cfg).map_err(|e| e.to_string())?;
-    *state.config.write() = std::sync::Arc::new(new_cfg.clone());
-    let _ = app.emit("config://changed", &new_cfg);
+    drop(state);
+    save_config_state(&app, new_cfg.clone())?;
     Ok(new_cfg)
 }
 
@@ -64,4 +79,92 @@ pub fn run_action_by_def(app: &AppHandle, action: &crate::actions::ActionDef) {
             tracing::warn!("action {} failed: {e}", action.id);
         }
     });
+}
+
+#[derive(serde::Serialize)]
+pub struct ExtInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub enabled: bool,
+    pub action_count: usize,
+}
+
+#[derive(serde::Serialize)]
+pub struct ExtensionsPayload {
+    pub extensions: Vec<ExtInfo>,
+    pub errors: Vec<(String, String)>,
+}
+
+#[tauri::command]
+pub fn get_extensions(app: AppHandle) -> ExtensionsPayload {
+    let state = app.state::<AppState>();
+    let cfg = state.config();
+    let registry = state.extensions.lock();
+    ExtensionsPayload {
+        extensions: registry
+            .extensions
+            .iter()
+            .map(|e| ExtInfo {
+                id: e.manifest.id.clone(),
+                name: e.manifest.name.clone(),
+                version: e.manifest.version.clone(),
+                author: e.manifest.author.clone(),
+                enabled: crate::extensions::ext_enabled(&cfg, &e.manifest.id),
+                action_count: e.manifest.actions.len(),
+            })
+            .collect(),
+        errors: registry.errors.clone(),
+    }
+}
+
+#[tauri::command]
+pub fn install_extension(app: AppHandle, path: String) -> Result<ExtInfo, String> {
+    let cfg = app.state::<AppState>().config();
+    let manifest = crate::extensions::install::install(
+        std::path::Path::new(&path),
+        &cfg,
+    )?;
+    rescan_store(&app);
+    let _ = app.emit("extensions://changed", ());
+
+    let state = app.state::<AppState>();
+    let registry = state.extensions.lock();
+    registry
+        .extensions
+        .iter()
+        .find(|e| e.manifest.id == manifest.id)
+        .map(|e| ExtInfo {
+            id: e.manifest.id.clone(),
+            name: e.manifest.name.clone(),
+            version: e.manifest.version.clone(),
+            author: e.manifest.author.clone(),
+            enabled: crate::extensions::ext_enabled(&cfg, &e.manifest.id),
+            action_count: e.manifest.actions.len(),
+        })
+        .ok_or_else(|| "extension installed but not found after rescan".to_string())
+}
+
+#[tauri::command]
+pub fn uninstall_extension(app: AppHandle, id: String) -> Result<(), String> {
+    crate::extensions::install::uninstall(&id)?;
+    rescan_store(&app);
+
+    let mut cfg = (*app.state::<AppState>().config()).clone();
+    crate::extensions::install::clean_config_references(&id, &mut cfg);
+    save_config_state(&app, cfg)?;
+    let _ = app.emit("extensions://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_extension_enabled(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
+    let mut cfg = (*app.state::<AppState>().config()).clone();
+    if enabled {
+        cfg.actions.disabled_extensions.retain(|d| d != &id);
+    } else if !cfg.actions.disabled_extensions.iter().any(|d| d == &id) {
+        cfg.actions.disabled_extensions.push(id.clone());
+    }
+    save_config_state(&app, cfg)
 }

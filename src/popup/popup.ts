@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 interface ActionDef {
   id: string;
@@ -41,6 +41,8 @@ const ICONS: Record<string, string> = {
   lower: `<svg viewBox="0 0 24 24"><text x="12" y="17" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor" stroke="none">a</text></svg>`,
   title: `<svg viewBox="0 0 24 24"><text x="12" y="17" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor" stroke="none">Aa</text></svg>`,
   more: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>`,
+  // 扩展未提供图标时的通用图标（四方块）
+  ext: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>`,
 };
 
 const bar = document.getElementById("bar") as HTMLDivElement;
@@ -62,7 +64,15 @@ function render(p: ShowPayload) {
     const btn = document.createElement("button");
     btn.className = "action";
     btn.title = a.title;
-    btn.innerHTML = ICONS[a.icon] ?? "";
+    if (a.icon.includes("/") || a.icon.includes("\\")) {
+      // 扩展图标：绝对路径 → asset 协议 URL
+      const img = document.createElement("img");
+      img.className = "icon-img";
+      img.src = convertFileSrc(a.icon);
+      btn.appendChild(img);
+    } else {
+      btn.innerHTML = ICONS[a.icon] ?? "";
+    }
     if (a.hotkey) {
       const kbd = document.createElement("span");
       kbd.className = "kbd";

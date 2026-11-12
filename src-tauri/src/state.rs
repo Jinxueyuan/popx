@@ -47,6 +47,8 @@ pub struct AppState {
     pub popup_actions: Mutex<Vec<crate::actions::ActionDef>>,
     /// 弹条键盘模式下的高亮序号（M4b；显示时重置 0）
     pub popup_highlight: std::sync::atomic::AtomicUsize,
+    /// 已加载的扩展注册表（M5；安装/卸载后重扫）
+    pub extensions: Mutex<crate::extensions::Registry>,
 }
 
 impl AppState {

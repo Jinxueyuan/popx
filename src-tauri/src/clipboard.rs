@@ -273,12 +273,12 @@ pub fn restore(snap: &Snapshot) {
 }
 
 #[cfg(test)]
+/// 系统剪贴板是共享资源，所有测试串行执行（其他模块的剪贴板测试也用它）。
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    /// 系统剪贴板是共享资源，所有测试串行执行。
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn text_roundtrip() {

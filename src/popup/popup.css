@@ -68,6 +68,12 @@ body {
   height: 18px;
 }
 
+/* 扩展图标（来自扩展目录，经 asset 协议加载） */
+.icon-img {
+  width: 18px;
+  height: 18px;
+}
+
 /* 快捷键角标 */
 .kbd {
   position: absolute;

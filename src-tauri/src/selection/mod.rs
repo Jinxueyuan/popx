@@ -3,11 +3,13 @@
 pub mod clipboard_copy;
 pub mod detector;
 pub mod exclude;
+pub mod geometry;
 pub mod uia;
 
 use crate::hooks::HookEvent;
 use crate::state::{AppState, SelectionCapture, TriggerRecord};
 use detector::{Detector, DetectorParams, Gesture, Output};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::Manager;
@@ -39,9 +41,6 @@ fn run(app: tauri::AppHandle, rx: mpsc::Receiver<HookEvent>) {
         (Detector::new(params), cfg.trigger.modifier_suppress.clone())
     };
 
-    // 弹条状态 M3 接入，先固定 false
-    let popup_visible = false;
-
     loop {
         match rx.recv_timeout(POLL_INTERVAL) {
             Ok(HookEvent::Mouse(ev)) => {
@@ -50,13 +49,21 @@ fn run(app: tauri::AppHandle, rx: mpsc::Receiver<HookEvent>) {
                     "alt" => ev.alt,
                     _ => false,
                 };
-                handle_output(
-                    &app,
-                    detector.on_mouse(&ev, popup_visible, None, suppressed),
-                );
+                let (visible, rect) = {
+                    let state = app.state::<AppState>();
+                    let visible = state.popup_visible.load(Ordering::Relaxed);
+                    let rect = if visible {
+                        Some(*state.popup_rect.lock())
+                    } else {
+                        None
+                    };
+                    (visible, rect)
+                };
+                handle_output(&app, detector.on_mouse(&ev, visible, rect, suppressed));
             }
             Ok(HookEvent::Keyboard(ev)) => {
-                handle_output(&app, detector.on_key(&ev, popup_visible));
+                let visible = app.state::<AppState>().popup_visible.load(Ordering::Relaxed);
+                handle_output(&app, detector.on_key(&ev, visible));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 handle_output(&app, detector.on_timeout(get_tick()));
@@ -70,7 +77,10 @@ fn handle_output(app: &tauri::AppHandle, out: Output) {
     match out {
         Output::None => {}
         Output::Gesture(g) => handle_gesture(app, g),
-        Output::DismissPopup => tracing::debug!("dismiss popup"),
+        Output::DismissPopup => {
+            crate::popup::hide(app);
+            tracing::debug!("dismiss popup");
+        }
     }
 }
 
@@ -95,6 +105,14 @@ fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
         return;
     }
 
+    // 弹条锚点：手势抬起点（长按用按下点，已提前返回）
+    let anchor = match gesture {
+        Gesture::Drag { up } | Gesture::DoubleClick { up } | Gesture::TripleClick { up } => {
+            (up.x, up.y)
+        }
+        Gesture::LongPress { point } => (point.x, point.y),
+    };
+
     let info = match exclude::check(app) {
         exclude::Outcome::NoWindow => {
             record(app, "?", "no-window");
@@ -114,7 +132,7 @@ fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
     push_recent_app(app, &info.exe);
 
     match uia::capture(UIA_DEADLINE) {
-        uia::UiaOutcome::Captured(c) => on_captured(app, c.text, c.rects, "uia", &info.exe),
+        uia::UiaOutcome::Captured(c) => on_captured(app, c.text, c.rects, "uia", &info.exe, anchor),
         uia::UiaOutcome::NoSelection => {
             tracing::debug!("no selection (uia)");
             record(app, &info.exe, "no-selection");
@@ -131,7 +149,7 @@ fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
                 return;
             }
             match clipboard_copy::try_capture() {
-                Some(text) => on_captured(app, text, Vec::new(), "clipboard", &info.exe),
+                Some(text) => on_captured(app, text, Vec::new(), "clipboard", &info.exe, anchor),
                 None => record(app, &info.exe, "fallback-failed"),
             }
         }
@@ -144,6 +162,7 @@ fn on_captured(
     rects: Vec<(i32, i32, i32, i32)>,
     source: &'static str,
     process: &str,
+    anchor: (i32, i32),
 ) {
     let text = text.trim();
     if text.is_empty() {
@@ -155,19 +174,27 @@ fn on_captured(
     let rect_count = rects.len();
     let head: String = text.chars().take(50).collect();
 
+    let capture = SelectionCapture {
+        text,
+        rects,
+        source,
+    };
     app.state::<AppState>()
         .last_selection
         .lock()
-        .replace(SelectionCapture {
-            text,
-            rects,
-            source,
-        });
+        .replace(capture.clone());
 
     tracing::info!("selection captured: source={source} len={char_count} rects={rect_count}");
     tracing::debug!("selection text head: {head:?}");
 
     record(app, process, &format!("captured({source})"));
+
+    // 弹出延迟（默认 0，不阻塞）
+    let delay = app.state::<AppState>().config().trigger.popup_delay_ms;
+    if delay > 0 {
+        std::thread::sleep(Duration::from_millis(u64::from(delay)));
+    }
+    crate::popup::show(app, &capture, anchor);
 }
 
 /// 记录一次触发结果。

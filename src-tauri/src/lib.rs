@@ -3,6 +3,7 @@ mod commands;
 mod config;
 mod hooks;
 mod input;
+mod popup;
 mod selection;
 mod settings_window;
 mod state;
@@ -54,8 +55,11 @@ pub fn run() {
                 last_selection: parking_lot::Mutex::new(None),
                 recent_apps: parking_lot::Mutex::new(Default::default()),
                 recent_triggers: parking_lot::Mutex::new(Default::default()),
+                popup_visible: std::sync::atomic::AtomicBool::new(false),
+                popup_rect: parking_lot::Mutex::new((0, 0, 0, 0)),
             });
             tray::init(app.handle())?;
+            popup::init(app.handle());
 
             // 全局鼠标/键盘低级钩子 + 手势状态机
             let (tx, rx) = std::sync::mpsc::channel();
@@ -83,7 +87,8 @@ pub fn run() {
             commands::get_config,
             commands::set_config,
             commands::get_autostart,
-            commands::set_autostart
+            commands::set_autostart,
+            commands::run_action
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

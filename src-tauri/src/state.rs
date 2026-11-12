@@ -39,6 +39,10 @@ pub struct AppState {
     pub recent_apps: Mutex<VecDeque<String>>,
     /// 最近触发记录（上限 50）
     pub recent_triggers: Mutex<VecDeque<TriggerRecord>>,
+    /// 弹条当前是否可见（detector 线程读取，用于外部点击/按键判定）
+    pub popup_visible: std::sync::atomic::AtomicBool,
+    /// 弹条物理像素矩形 (l, t, r, b)；popup_visible=false 时无意义
+    pub popup_rect: Mutex<(i32, i32, i32, i32)>,
 }
 
 impl AppState {

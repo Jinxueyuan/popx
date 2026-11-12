@@ -4,15 +4,62 @@ body {
   background: transparent;
   overflow: hidden;
   user-select: none;
+  font: 12px system-ui, sans-serif;
 }
 
 .bar {
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 4px;
   height: 100vh;
-  background: rgba(43, 43, 43, 0.9);
+  padding: 0 4px;
+  box-sizing: border-box;
+  background: rgba(43, 43, 43, 0.92);
   border-radius: 8px;
   color: #eee;
-  font: 12px system-ui, sans-serif;
+  transform-origin: center bottom;
 }
+
+.bar.animate {
+  animation: pop 150ms ease-out;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.action {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #eee;
+  cursor: pointer;
+  padding: 0;
+}
+
+.action:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.action:active {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.action svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 折叠/竖排布局 M4 接入，这里只做 horizontal */

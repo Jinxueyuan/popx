@@ -43,6 +43,8 @@ pub struct AppState {
     pub popup_visible: std::sync::atomic::AtomicBool,
     /// 弹条物理像素矩形 (l, t, r, b)；popup_visible=false 时无意义
     pub popup_rect: Mutex<(i32, i32, i32, i32)>,
+    /// 当前弹条展示的动作（M4b 键盘控制用）
+    pub popup_actions: Mutex<Vec<crate::actions::ActionDef>>,
 }
 
 impl AppState {

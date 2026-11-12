@@ -5,6 +5,7 @@
   "windows": ["popup"],
   "permissions": [
     "core:default",
-    "opener:allow-open-url"
+    "opener:allow-open-url",
+    "opener:allow-open-path"
   ]
 }

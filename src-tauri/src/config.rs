@@ -99,7 +99,7 @@ pub struct AiActionConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             enabled: true,
             language: String::new(),
             trigger: TriggerConfig::default(),
@@ -167,7 +167,12 @@ impl Default for HotkeyConfig {
 impl Default for ActionsConfig {
     fn default() -> Self {
         Self {
-            disabled: Vec::new(),
+            // 大小写转换默认关闭，用户可在设置里启用
+            disabled: vec![
+                "builtin::upper".into(),
+                "builtin::lower".into(),
+                "builtin::title".into(),
+            ],
             order: Vec::new(),
         }
     }
@@ -221,7 +226,13 @@ impl Default for AiActionConfig {
 pub fn load(path: &Path) -> (Config, bool) {
     match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Config>(&text) {
-            Ok(cfg) => (cfg, false),
+            Ok(mut cfg) => {
+                if migrate(&mut cfg) {
+                    // 迁移结果落盘，避免每次启动重复迁移
+                    let _ = save(path, &cfg);
+                }
+                (cfg, false)
+            }
             Err(_) => {
                 let mut bad = path.to_path_buf();
                 bad.set_file_name("config.bad.json");
@@ -231,6 +242,20 @@ pub fn load(path: &Path) -> (Config, bool) {
         },
         Err(_) => (Config::default(), true),
     }
+}
+
+/// schema 1 → 2：大小写转换动作默认禁用。返回是否发生了迁移。
+fn migrate(cfg: &mut Config) -> bool {
+    if cfg.schema_version >= 2 {
+        return false;
+    }
+    for id in ["builtin::upper", "builtin::lower", "builtin::title"] {
+        if !cfg.actions.disabled.iter().any(|d| d == id) {
+            cfg.actions.disabled.push(id.to_string());
+        }
+    }
+    cfg.schema_version = 2;
+    true
 }
 
 /// 保存：先写 `<path>.tmp`，再 fs::rename 原子替换。
@@ -305,6 +330,29 @@ mod tests {
         let (cfg, first_run) = load(&path);
         assert_eq!(cfg, Config::default());
         assert!(first_run);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_migrates_schema1() {
+        let dir = temp_dir("migrate");
+        let path = dir.join("config.json");
+        let mut v = serde_json::to_value(Config::default()).unwrap();
+        v["schema_version"] = serde_json::json!(1);
+        v["actions"]["disabled"] = serde_json::json!([]);
+        std::fs::write(&path, v.to_string()).unwrap();
+
+        let (cfg, first_run) = load(&path);
+        assert!(!first_run);
+        assert_eq!(cfg.schema_version, 2);
+        assert!(cfg.actions.disabled.iter().any(|d| d == "builtin::upper"));
+
+        // 迁移结果已落盘
+        let back: Config =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back.schema_version, 2);
+        assert!(back.actions.disabled.iter().any(|d| d == "builtin::lower"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -35,75 +35,25 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     r.map_err(|e| e.to_string())
 }
 
-/// 执行弹条动作（M3 硬编码三个）。
+/// 执行弹条动作（id 来自当前弹条的动作列表）。
 #[tauri::command]
 pub fn run_action(app: AppHandle, id: String) -> Result<(), String> {
     crate::popup::hide(&app);
     let sel = app.state::<AppState>().last_selection.lock().clone();
+    let action = app
+        .state::<AppState>()
+        .popup_actions
+        .lock()
+        .iter()
+        .find(|a| a.id == id.as_str())
+        .cloned()
+        .ok_or_else(|| format!("unknown action: {id}"))?;
 
-    match id.as_str() {
-        "builtin::copy" => {
-            if let Some(s) = sel {
-                if crate::clipboard::set_text(&s.text) {
-                    tracing::info!("action copy: {} chars", s.text.chars().count());
-                } else {
-                    tracing::warn!("action copy: clipboard set failed");
-                }
-            }
-            Ok(())
+    // insertion 的 sleep 序列不能阻塞主线程
+    std::thread::spawn(move || {
+        if let Err(e) = crate::actions::execute(&app, &action, sel.as_ref()) {
+            tracing::warn!("action {} failed: {e}", action.id);
         }
-        "builtin::search" => {
-            if let Some(s) = sel {
-                let url = format!(
-                    "https://www.google.com/search?q={}",
-                    url_encode(&s.text)
-                );
-                use tauri_plugin_opener::OpenerExt;
-                app.opener()
-                    .open_url(url, None::<&str>)
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        }
-        "builtin::more" => {
-            crate::settings_window::show(&app);
-            Ok(())
-        }
-        _ => Err(format!("unknown action: {id}")),
-    }
-}
-
-/// URL 查询参数编码：字母数字与 `-_.~` 直出，其余按 UTF-8 字节转 %XX。
-fn url_encode(s: &str) -> String {
-    let t = s.trim();
-    let mut out = String::with_capacity(t.len() * 3);
-    for b in t.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn url_encode_plain() {
-        assert_eq!(url_encode("hello"), "hello");
-    }
-
-    #[test]
-    fn url_encode_space() {
-        assert_eq!(url_encode("a b"), "a%20b");
-    }
-
-    #[test]
-    fn url_encode_cjk() {
-        assert_eq!(url_encode("你好"), "%E4%BD%A0%E5%A5%BD");
-    }
+    });
+    Ok(())
 }

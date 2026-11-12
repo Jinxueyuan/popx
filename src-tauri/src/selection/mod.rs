@@ -87,10 +87,11 @@ fn handle_output(app: &tauri::AppHandle, out: Output) {
 fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
     let cfg = app.state::<AppState>().config();
 
-    // 长按的采集在 M3 与粘贴弹条一起接入，此处只记日志。
-    if matches!(gesture, Gesture::LongPress { .. }) {
-        record(app, "?", "long-press(paste M3)");
-        tracing::info!("long press (paste popup arrives in M3)");
+    // 长按 = 无选区的粘贴场景；剪贴板有文本才弹。
+    if let Gesture::LongPress { point } = gesture {
+        record(app, "?", "long-press(paste)");
+        tracing::info!("long press: paste bar at ({}, {})", point.x, point.y);
+        crate::popup::show_paste_bar(app, (point.x, point.y));
         return;
     }
 

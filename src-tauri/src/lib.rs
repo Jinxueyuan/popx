@@ -1,3 +1,4 @@
+mod actions;
 mod clipboard;
 mod commands;
 mod config;
@@ -57,6 +58,7 @@ pub fn run() {
                 recent_triggers: parking_lot::Mutex::new(Default::default()),
                 popup_visible: std::sync::atomic::AtomicBool::new(false),
                 popup_rect: parking_lot::Mutex::new((0, 0, 0, 0)),
+                popup_actions: parking_lot::Mutex::new(Vec::new()),
             });
             tray::init(app.handle())?;
             popup::init(app.handle());

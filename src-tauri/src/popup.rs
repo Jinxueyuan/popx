@@ -2,17 +2,10 @@
 //!
 //! 由 detector 线程调用，窗口操作（show/hide/set_position）由 Tauri 转发到主线程，可跨线程调用。
 
+use crate::actions::{self, ActionDef, SelectionCtx};
 use crate::selection::geometry::{self, Monitor};
 use crate::state::{AppState, SelectionCapture};
 use tauri::{Emitter, Manager};
-
-/// 硬编码动作（M4 换成完整动作引擎）
-pub const ACTIONS: &[(&str, &str, &str)] = &[
-    // (id, 图标 key, tooltip)
-    ("builtin::copy", "copy", "复制"),
-    ("builtin::search", "search", "Google 搜索"),
-    ("builtin::more", "more", "更多"),
-];
 
 /// 动作条尺寸（横排）：每个动作 36（32 图标 + 4 间隔）+ 左右各 4 内边距。
 const ACTION_SLOT: i32 = 36;
@@ -66,15 +59,50 @@ pub fn init(app: &tauri::AppHandle) {
     }
 }
 
-/// 显示弹条（detector 线程调用，窗口操作线程安全）。
+/// 显示选区动作弹条（detector 线程调用，窗口操作线程安全）。
 pub fn show(app: &tauri::AppHandle, selection: &SelectionCapture, anchor: (i32, i32)) {
+    let cfg = app.state::<AppState>().config();
+    let ctx = SelectionCtx {
+        is_url: actions::is_url(&selection.text),
+        is_email: actions::is_email(&selection.text),
+        is_file_path: actions::is_file_path(&selection.text),
+        clipboard_has_text: crate::clipboard::has_text(),
+        has_selection: true,
+    };
+    let actions = actions::effective_actions(&cfg, &ctx);
+    show_actions(app, actions, Some(selection), anchor);
+}
+
+/// 长按粘贴弹条：只显示「粘贴 / 更多」；剪贴板无文本时不弹。
+pub fn show_paste_bar(app: &tauri::AppHandle, anchor: (i32, i32)) {
+    if !crate::clipboard::has_text() {
+        tracing::debug!("paste bar: clipboard has no text");
+        return;
+    }
+    let actions: Vec<ActionDef> = actions::default_actions()
+        .into_iter()
+        .filter(|a| a.id == "builtin::paste" || a.id == "builtin::more")
+        .collect();
+    show_actions(app, actions, None, anchor);
+}
+
+/// 显示给定动作列表；空列表直接返回。
+fn show_actions(
+    app: &tauri::AppHandle,
+    actions: Vec<ActionDef>,
+    selection: Option<&SelectionCapture>,
+    anchor: (i32, i32),
+) {
+    if actions.is_empty() {
+        return;
+    }
     let cfg = app.state::<AppState>().config();
     let Some(win) = app.get_webview_window("popup") else {
         tracing::warn!("popup: window not found");
         return;
     };
 
-    let w = (ACTIONS.len() as i32) * ACTION_SLOT + BAR_PADDING;
+    let w = (actions.len() as i32) * ACTION_SLOT + BAR_PADDING;
     let h = BAR_HEIGHT;
 
     let monitor = match monitor_at(anchor) {
@@ -86,9 +114,11 @@ pub fn show(app: &tauri::AppHandle, selection: &SelectionCapture, anchor: (i32, 
     };
 
     let prefer_above = cfg.appearance.popup_position != "prefer_below";
+    let empty_rects: &[(i32, i32, i32, i32)] = &[];
+    let rects = selection.map(|s| s.rects.as_slice()).unwrap_or(empty_rects);
     let pos = geometry::compute_popup_pos(
         (w, h),
-        &selection.rects,
+        rects,
         anchor,
         &monitor,
         prefer_above,
@@ -102,31 +132,46 @@ pub fn show(app: &tauri::AppHandle, selection: &SelectionCapture, anchor: (i32, 
         tracing::warn!("popup: set_position failed: {e}");
     }
 
+    let payload_actions: Vec<serde_json::Value> = actions
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "id": a.id,
+                "icon": a.icon,
+                "title": a.title,
+                "hotkey": a.hotkey.map(|c| c.to_string()),
+            })
+        })
+        .collect();
+
     {
         let state = app.state::<AppState>();
         state
             .popup_visible
             .store(true, std::sync::atomic::Ordering::Relaxed);
         *state.popup_rect.lock() = (pos.0, pos.1, pos.0 + w, pos.1 + h);
+        *state.popup_actions.lock() = actions;
     }
 
+    let (is_url, is_email, is_file_path) = match selection {
+        Some(s) => (
+            actions::is_url(&s.text),
+            actions::is_email(&s.text),
+            actions::is_file_path(&s.text),
+        ),
+        None => (false, false, false),
+    };
+
     let payload = serde_json::json!({
-        "actions": ACTIONS
-            .iter()
-            .map(|(id, icon, title)| serde_json::json!({
-                "id": id,
-                "icon": icon,
-                "title": title,
-            }))
-            .collect::<Vec<_>>(),
+        "actions": payload_actions,
         "theme": cfg.appearance.theme,
         "layout": cfg.appearance.popup_layout,
         "iconSize": cfg.appearance.icon_size,
         "animation": cfg.appearance.animation,
         "selection": {
-            "isUrl": is_url(&selection.text),
-            "isEmail": is_email(&selection.text),
-            "isFilePath": is_file_path(&selection.text),
+            "isUrl": is_url,
+            "isEmail": is_email,
+            "isFilePath": is_file_path,
             "clipboardHasText": crate::clipboard::has_text(),
         },
     });
@@ -190,79 +235,5 @@ fn monitor_at(point: (i32, i32)) -> Option<Monitor> {
             work_right: info.rcWork.right,
             work_bottom: info.rcWork.bottom,
         })
-    }
-}
-
-/// 以 http:// / https:// 开头（忽略大小写），或以 www. 开头且无空白。
-fn is_url(text: &str) -> bool {
-    let t = text.trim();
-    let lower = t.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return true;
-    }
-    lower.starts_with("www.") && !t.chars().any(char::is_whitespace)
-}
-
-/// 无空白，且只含一个 @，@ 前后非空，@ 之后含点。
-fn is_email(text: &str) -> bool {
-    let t = text.trim();
-    if t.is_empty() || t.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let mut parts = t.split('@');
-    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    !local.is_empty() && !domain.is_empty() && domain.contains('.')
-}
-
-/// 长度 < 260、像路径（含反斜杠或以 / \ 开头）且文件系统里存在。
-fn is_file_path(text: &str) -> bool {
-    let t = text.trim();
-    if t.chars().count() >= 260 {
-        return false;
-    }
-    let looks_like_path = t.contains('\\') || t.starts_with('/') || t.starts_with('\\');
-    looks_like_path && std::path::Path::new(t).exists()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn url_detection() {
-        assert!(is_url("https://example.com"));
-        assert!(is_url("  HTTP://EXAMPLE.COM "));
-        assert!(is_url("www.example.com"));
-        assert!(!is_url("www. example.com"));
-        assert!(!is_url("example.com"));
-        assert!(!is_url("see https://example.com"));
-    }
-
-    #[test]
-    fn email_detection() {
-        assert!(is_email("a@b.co"));
-        assert!(is_email("  user.name@mail.example.cn "));
-        assert!(!is_email("a@b"));
-        assert!(!is_email("a@@b.co"));
-        assert!(!is_email("@b.co"));
-        assert!(!is_email("a@b .co"));
-        assert!(!is_email("a b@c.co"));
-    }
-
-    #[test]
-    fn file_path_detection() {
-        // 不存在的路径 → false
-        assert!(!is_file_path(r"C:\definitely-not-exists\popx-file.txt"));
-        assert!(!is_file_path("just some text"));
-        // 存在但不含分隔符（相对文件名）→ false（按当前目录解析，不满足「含反斜杠」）
-        assert!(!is_file_path("Cargo.toml"));
-        // 存在的绝对路径 → true
-        let cwd = std::env::current_dir().expect("cwd");
-        let manifest = cwd.join("Cargo.toml");
-        if manifest.exists() {
-            assert!(is_file_path(&manifest.to_string_lossy()));
-        }
     }
 }

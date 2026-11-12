@@ -11,6 +11,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 const VK_C: VIRTUAL_KEY = VIRTUAL_KEY(0x43);
 /// 'V' 同理。
 const VK_V: VIRTUAL_KEY = VIRTUAL_KEY(0x56);
+/// 'X' 同理。
+const VK_X: VIRTUAL_KEY = VIRTUAL_KEY(0x58);
 
 /// 构造一个键盘 INPUT：`up` 决定按下还是抬起。
 fn key_input(vk: VIRTUAL_KEY, up: bool) -> INPUT {
@@ -58,4 +60,9 @@ pub fn send_ctrl_c() -> bool {
 /// SendInput：Ctrl+V。
 pub fn send_ctrl_v() -> bool {
     send_ctrl(VK_V)
+}
+
+/// SendInput：Ctrl+X。
+pub fn send_ctrl_x() -> bool {
+    send_ctrl(VK_X)
 }

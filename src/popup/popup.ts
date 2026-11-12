@@ -5,6 +5,7 @@ interface ActionDef {
   id: string;
   icon: string;
   title: string;
+  hotkey?: string | null;
 }
 
 interface ShowPayload {
@@ -21,10 +22,18 @@ interface ShowPayload {
   };
 }
 
-// 单色线性图标（currentColor），M3 硬编码三个动作
+// 单色线性图标（currentColor）
 const ICONS: Record<string, string> = {
   copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>`,
+  cut: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.5"/><circle cx="6" cy="6" r="2.5"/><line x1="8.2" y1="16.6" x2="20" y2="6"/><line x1="8.2" y1="7.4" x2="20" y2="18"/></svg>`,
+  paste: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><rect x="9" y="2.5" width="6" height="3.5" rx="1"/></svg>`,
   search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>`,
+  link: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l2.5-2.5a5 5 0 0 0-7-7L11 5"/><path d="M14 11a5 5 0 0 0-7 0L4.5 13.5a5 5 0 0 0 7 7L13 19"/></svg>`,
+  folder: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
+  mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>`,
+  upper: `<svg viewBox="0 0 24 24"><text x="12" y="17" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor" stroke="none">A</text></svg>`,
+  lower: `<svg viewBox="0 0 24 24"><text x="12" y="17" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor" stroke="none">a</text></svg>`,
+  title: `<svg viewBox="0 0 24 24"><text x="12" y="17" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor" stroke="none">Aa</text></svg>`,
   more: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>`,
 };
 
@@ -41,6 +50,12 @@ function render(p: ShowPayload) {
     btn.className = "action";
     btn.title = a.title;
     btn.innerHTML = ICONS[a.icon] ?? "";
+    if (a.hotkey) {
+      const kbd = document.createElement("span");
+      kbd.className = "kbd";
+      kbd.textContent = a.hotkey.toUpperCase();
+      btn.appendChild(kbd);
+    }
     btn.onclick = (e) => {
       e.stopPropagation();
       invoke("run_action", { id: a.id }).catch(console.error);

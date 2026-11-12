@@ -1,6 +1,8 @@
+mod clipboard;
 mod commands;
 mod config;
 mod hooks;
+mod input;
 mod selection;
 mod settings_window;
 mod state;
@@ -49,6 +51,9 @@ pub fn run() {
                 config: parking_lot::RwLock::new(Arc::new(cfg)),
                 config_path: util::config_file(),
                 first_run,
+                last_selection: parking_lot::Mutex::new(None),
+                recent_apps: parking_lot::Mutex::new(Default::default()),
+                recent_triggers: parking_lot::Mutex::new(Default::default()),
             });
             tray::init(app.handle())?;
 

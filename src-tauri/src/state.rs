@@ -1,6 +1,31 @@
 use crate::config::Config;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
+use std::collections::VecDeque;
 use std::path::PathBuf;
+
+/// 一次成功的选区采集结果（物理像素矩形）。
+/// 目前只写不读，M3 弹条定位 / M7 诊断面板会消费。
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct SelectionCapture {
+    pub text: String,
+    /// (left, top, right, bottom)，物理像素；为空时由调用方回退到鼠标点。
+    pub rects: Vec<(i32, i32, i32, i32)>,
+    /// "uia" | "clipboard"
+    pub source: &'static str,
+}
+
+/// 触发记录（诊断面板用，M7 展示）。
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct TriggerRecord {
+    /// "YYYY-MM-DD HH:MM:SS" 本地时间
+    pub time: String,
+    /// 前台进程名
+    pub process: String,
+    /// "captured(uia)" / "excluded(process)" / "no-selection" ...
+    pub outcome: String,
+}
 
 pub struct AppState {
     pub config: RwLock<std::sync::Arc<Config>>,
@@ -8,6 +33,12 @@ pub struct AppState {
     /// 预留：后续里程碑（欢迎引导）使用
     #[allow(dead_code)]
     pub first_run: bool,
+    /// 最近一次成功采集
+    pub last_selection: Mutex<Option<SelectionCapture>>,
+    /// 最近触发过的前台应用（去重，上限 20）
+    pub recent_apps: Mutex<VecDeque<String>>,
+    /// 最近触发记录（上限 50）
+    pub recent_triggers: Mutex<VecDeque<TriggerRecord>>,
 }
 
 impl AppState {

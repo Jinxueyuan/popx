@@ -1,5 +1,7 @@
 mod commands;
 mod config;
+mod hooks;
+mod selection;
 mod settings_window;
 mod state;
 mod tray;
@@ -49,6 +51,14 @@ pub fn run() {
                 first_run,
             });
             tray::init(app.handle())?;
+
+            // 全局鼠标/键盘低级钩子 + 手势状态机
+            let (tx, rx) = std::sync::mpsc::channel();
+            let hook_handle = hooks::start(tx)?;
+            // HookHandle 必须在整个进程生命周期内存活（drop 会停钩子），交给 tauri state 保活
+            app.manage(hooks::HookState(hook_handle));
+            selection::start_detector(app.handle().clone(), rx);
+
             if first_run {
                 settings_window::show(app.handle());
             }

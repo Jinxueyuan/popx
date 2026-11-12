@@ -1,0 +1,18 @@
+html,
+body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  background: rgba(43, 43, 43, 0.9);
+  border-radius: 8px;
+  color: #eee;
+  font: 12px system-ui, sans-serif;
+}

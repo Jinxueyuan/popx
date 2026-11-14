@@ -112,14 +112,28 @@ fn ensure_panel(
 
     if reposition {
         let anchor = *app.state::<AppState>().last_anchor.lock();
-        // 用选区矩形定位：水平居中于选区并集、放下方（不遮挡选中文字）；无矩形时回退锚点
-        let rects: Vec<(i32, i32, i32, i32)> = app
+        // 选区矩形优先；无矩形（如剪贴板回退）时用「弹条矩形 + 鼠标锚点」推断选区范围：
+        // 弹条底边 + 间隙 = 选区顶边，鼠标锚点视为选区另一端。
+        let sel_rects: Vec<(i32, i32, i32, i32)> = app
             .state::<AppState>()
             .last_selection
             .lock()
             .as_ref()
             .map(|s| s.rects.clone())
             .unwrap_or_default();
+        let rects: Vec<(i32, i32, i32, i32)> = if !sel_rects.is_empty() {
+            sel_rects
+        } else {
+            let bar = *app.state::<AppState>().popup_rect.lock();
+            let bar_valid = bar.2 > bar.0 && bar.3 > bar.1;
+            if bar_valid {
+                let sel_top = bar.3 + ANCHOR_GAP;
+                let sel_bottom = anchor.1.max(sel_top + 1);
+                vec![(bar.0.min(anchor.0), sel_top, bar.2.max(anchor.0), sel_bottom)]
+            } else {
+                Vec::new()
+            }
+        };
         match crate::popup::monitor_at(anchor) {
             Some(monitor) => {
                 let pos = geometry::compute_popup_pos(
@@ -130,6 +144,7 @@ fn ensure_panel(
                     false,
                     ANCHOR_GAP,
                 );
+                tracing::debug!("ai-panel pos: anchor={:?} rects={:?} monitor_work=({},{},{},{}) pos={:?}", anchor, rects, monitor.work_left, monitor.work_top, monitor.work_right, monitor.work_bottom, pos);
                 if let Err(e) = win.set_size(tauri::PhysicalSize::new(
                     PANEL_W as u32,
                     PANEL_H as u32,

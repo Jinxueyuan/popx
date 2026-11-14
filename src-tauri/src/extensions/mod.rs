@@ -8,6 +8,12 @@ pub mod manifest;
 pub use manifest::Manifest;
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// 变更事件防抖窗口：最后一次事件后再等这么久才重扫。
+const DEBOUNCE: Duration = Duration::from_millis(500);
+/// 连续变更时的最大延迟，避免一直有人写入就永远不重扫。
+const DEBOUNCE_MAX: Duration = Duration::from_millis(2000);
 
 /// 一个成功加载的扩展。
 pub struct LoadedExtension {
@@ -75,4 +81,70 @@ pub fn ext_enabled(cfg: &crate::config::Config, ext_id: &str) -> bool {
 /// 扩展动作的全限定 id：`{ext_id}::{action_id}`。
 pub fn qualified_id(ext_id: &str, action_id: &str) -> String {
     format!("{ext_id}::{action_id}")
+}
+
+/// 监听扩展目录变化（防抖 500ms），重扫并通知设置页刷新。
+///
+/// 目录不存在时先创建；watcher 在线程内保活，进程退出即结束。
+pub fn watch(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        use notify::{RecursiveMode, Watcher};
+        use tauri::{Emitter, Manager};
+
+        let dir = crate::util::extensions_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("extensions watch: create_dir_all failed: {e}");
+            return;
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = match notify::recommended_watcher(move |res| {
+            // 发送失败说明接收端已退出（进程收尾），忽略即可
+            let _ = tx.send(res);
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("extensions watch: watcher init failed: {e}");
+                return;
+            }
+        };
+        if let Err(e) = watcher.watch(&dir, RecursiveMode::Recursive) {
+            tracing::warn!("extensions watch: watch {} failed: {e}", dir.display());
+            return;
+        }
+        tracing::info!("extensions watch: watching {}", dir.display());
+
+        loop {
+            // 第一条事件阻塞等待；通道断开（进程退出）即结束线程
+            if rx.recv().is_err() {
+                return;
+            }
+            let started = Instant::now();
+            let mut deadline = started + DEBOUNCE;
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                match rx.recv_timeout(deadline - now) {
+                    Ok(_) => {
+                        // 后续事件刷新防抖窗口，但总等待不超过 DEBOUNCE_MAX
+                        let next = Instant::now() + DEBOUNCE;
+                        deadline = next.min(started + DEBOUNCE_MAX);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+
+            let registry = scan();
+            tracing::info!(
+                "extensions watch: rescan {} loaded, {} errors",
+                registry.extensions.len(),
+                registry.errors.len()
+            );
+            *app.state::<crate::state::AppState>().extensions.lock() = registry;
+            let _ = app.emit_to("settings", "extensions://changed", ());
+        }
+    });
 }

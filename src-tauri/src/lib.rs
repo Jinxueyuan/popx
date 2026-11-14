@@ -78,10 +78,13 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             tray::init(app.handle())?;
             popup::init(app.handle());
             ai_panel::init(app.handle());
+            // 扩展目录热刷新：外部增删扩展后重扫并通知设置页
+            extensions::watch(app.handle().clone());
 
             // 全局鼠标/键盘低级钩子 + 手势状态机
             let (tx, rx) = std::sync::mpsc::channel();
@@ -125,7 +128,13 @@ pub fn run() {
             commands::ai_copy_result,
             commands::ai_replace_selection,
             commands::ai_retry,
-            commands::hide_ai_panel
+            commands::hide_ai_panel,
+            commands::get_action_list,
+            commands::get_recent_apps,
+            commands::get_diagnostics,
+            commands::open_log_dir,
+            commands::has_ai_key,
+            commands::get_app_info
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

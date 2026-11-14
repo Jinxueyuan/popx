@@ -188,6 +188,7 @@ fn summon(app: &tauri::AppHandle) {
 }
 
 fn handle_gesture(app: &tauri::AppHandle, gesture: Gesture) {
+    tracing::debug!("gesture: {gesture:?}");
     let cfg = app.state::<AppState>().config();
 
     // 长按 = 无选区的粘贴场景；剪贴板有文本才弹。

@@ -153,6 +153,14 @@ pub fn effective_actions(cfg: &Config, registry: &Registry, ctx: &SelectionCtx) 
 
 /// 已启用扩展的动作转成运行时 ActionDef；禁用 id 的单个动作也跳过。
 fn extension_actions(cfg: &Config, registry: &Registry) -> Vec<ActionDef> {
+    extension_actions_all(cfg, registry)
+        .into_iter()
+        .filter(|a| !cfg.actions.disabled.iter().any(|d| d == &a.id))
+        .collect()
+}
+
+/// 已启用扩展的全部动作（不过滤 disabled 列表，供设置页展示全集）。
+pub(crate) fn extension_actions_all(cfg: &Config, registry: &Registry) -> Vec<ActionDef> {
     let mut out = Vec::new();
     for ext in &registry.extensions {
         if !ext_enabled(cfg, &ext.manifest.id) {
@@ -160,9 +168,6 @@ fn extension_actions(cfg: &Config, registry: &Registry) -> Vec<ActionDef> {
         }
         for a in &ext.manifest.actions {
             let id = qualified_id(&ext.manifest.id, &a.id);
-            if cfg.actions.disabled.iter().any(|d| d == &id) {
-                continue;
-            }
             let icon = match a.icon.as_deref() {
                 Some(p) => ext.root.join(p).to_string_lossy().to_string(),
                 None => "ext".to_string(),

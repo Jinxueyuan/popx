@@ -381,3 +381,187 @@ pub fn hide_ai_panel(app: AppHandle) -> Result<(), String> {
     crate::ai_panel::hide(&app);
     Ok(())
 }
+
+/* ------------------------------------------------------------------ M7b 设置页 */
+
+/// 设置页动作列表的一行（展示全集，不做上下文过滤）。
+#[derive(serde::Serialize)]
+pub struct ActionInfo {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+    /// "builtin" | "ai" | "extension"
+    pub group: String,
+    pub hotkey: Option<char>,
+    pub enabled: bool,
+}
+
+#[tauri::command]
+pub fn get_action_list(app: AppHandle) -> Vec<ActionInfo> {
+    let state = app.state::<AppState>();
+    let cfg = state.config();
+    let registry = state.extensions.lock();
+
+    let disabled = |id: &str| cfg.actions.disabled.iter().any(|d| d == id);
+    let mut items: Vec<ActionInfo> = Vec::new();
+
+    for a in crate::actions::default_actions() {
+        let more = a.id == "builtin::more";
+        items.push(ActionInfo {
+            enabled: more || !disabled(&a.id),
+            id: a.id,
+            title: a.title,
+            icon: a.icon,
+            group: "builtin".into(),
+            hotkey: if more { None } else { a.hotkey },
+        });
+    }
+
+    // AI 动作恒列出四个（未启用的也要能从这里开），enabled 取配置开关。
+    let acts = &cfg.ai.actions;
+    for (kind, action_cfg, icon, hotkey) in [
+        (
+            crate::ai::prompt::AiKind::Translate,
+            &acts.translate,
+            "ai-translate",
+            'y',
+        ),
+        (
+            crate::ai::prompt::AiKind::Polish,
+            &acts.polish,
+            "ai-polish",
+            'p',
+        ),
+        (
+            crate::ai::prompt::AiKind::Explain,
+            &acts.explain,
+            "ai-explain",
+            'e',
+        ),
+        (
+            crate::ai::prompt::AiKind::Summarize,
+            &acts.summarize,
+            "ai-summarize",
+            'z',
+        ),
+    ] {
+        let id = format!("ai::{}", kind.key());
+        items.push(ActionInfo {
+            enabled: action_cfg.enabled && !disabled(&id),
+            id,
+            title: kind.label().to_string(),
+            icon: icon.to_string(),
+            group: "ai".into(),
+            hotkey: Some(hotkey),
+        });
+    }
+
+    for a in crate::actions::extension_actions_all(&cfg, &registry) {
+        items.push(ActionInfo {
+            enabled: !disabled(&a.id),
+            id: a.id,
+            title: a.title,
+            icon: a.icon,
+            group: "extension".into(),
+            hotkey: a.hotkey,
+        });
+    }
+    drop(registry);
+
+    // 与 effective_actions 相同的重排规则：order 中的 id 先按 order 排，其余保持默认序。
+    if !cfg.actions.order.is_empty() {
+        let mut ordered: Vec<ActionInfo> = Vec::with_capacity(items.len());
+        for id in &cfg.actions.order {
+            if let Some(pos) = items.iter().position(|a| a.id == *id) {
+                ordered.push(items.remove(pos));
+            }
+        }
+        ordered.extend(items);
+        items = ordered;
+    }
+    // more 永远最后
+    items.sort_by_key(|a| u8::from(a.id == "builtin::more"));
+    items
+}
+
+#[tauri::command]
+pub fn get_recent_apps(app: AppHandle) -> Vec<String> {
+    let state = app.state::<AppState>();
+    let apps = state.recent_apps.lock();
+    apps.iter().rev().cloned().collect()
+}
+
+#[tauri::command]
+pub fn get_diagnostics(app: AppHandle) -> serde_json::Value {
+    use crate::selection::exclude::{self, ExcludeReason, Outcome};
+
+    let (status, fg) = match exclude::check(&app) {
+        Outcome::Allow(info) => ("allow".to_string(), Some(info)),
+        Outcome::NoWindow => ("no-window".to_string(), None),
+        Outcome::Exclude(reason) => {
+            let status = match &reason {
+                ExcludeReason::Disabled => "disabled".to_string(),
+                other => format!("excluded({})", other.short()),
+            };
+            (status, exclude::foreground_info())
+        }
+    };
+
+    let foreground = match fg {
+        Some(i) => serde_json::json!({ "exe": i.exe, "class": i.class }),
+        None => serde_json::Value::Null,
+    };
+
+    let triggers: Vec<serde_json::Value> = {
+        let state = app.state::<AppState>();
+        let records = state.recent_triggers.lock();
+        records
+            .iter()
+            .rev()
+            .take(20)
+            .map(|r| {
+                serde_json::json!({
+                    "time": r.time,
+                    "process": r.process,
+                    "outcome": r.outcome,
+                })
+            })
+            .collect()
+    };
+
+    serde_json::json!({
+        "foreground": foreground,
+        "status": status,
+        "triggers": triggers,
+    })
+}
+
+#[tauri::command]
+pub fn open_log_dir(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = crate::util::log_dir();
+    std::fs::create_dir_all(&dir).ok();
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn has_ai_key(_app: AppHandle, provider_id: String) -> bool {
+    crate::ai::read_api_key(&provider_id).is_some()
+}
+
+#[derive(serde::Serialize)]
+pub struct AppInfo {
+    pub name: String,
+    pub version: String,
+}
+
+#[tauri::command]
+pub fn get_app_info(app: AppHandle) -> AppInfo {
+    let pkg = app.package_info();
+    AppInfo {
+        name: pkg.name.clone(),
+        version: pkg.version.to_string(),
+    }
+}

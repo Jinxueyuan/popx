@@ -26,13 +26,33 @@ pub fn get_config(app: AppHandle) -> Config {
 /// patch 为部分配置的 JSON 对象，深合并到当前配置；合并结果反序列化失败返回 Err（不落盘）
 #[tauri::command]
 pub fn set_config(app: AppHandle, patch: serde_json::Value) -> Result<Config, String> {
+    // 只有 patch 触及的字段才触发副作用，避免每次保存都重配热键/托盘
+    let touches_hotkey = patch.pointer("/hotkey/summon").is_some();
+    let touches_tray = patch.pointer("/appearance/show_tray_icon").is_some();
+
     let state = app.state::<AppState>();
     let current = state.config();
     let mut merged = serde_json::to_value(&*current).map_err(|e| e.to_string())?;
     config::deep_merge(&mut merged, &patch);
     let new_cfg: Config = serde_json::from_value(merged).map_err(|e| e.to_string())?;
     drop(state);
+
+    // 热键格式非法时不落盘，把错误文本交回前端显示
+    if touches_hotkey && !crate::hotkey::is_valid(&new_cfg.hotkey.summon) {
+        return Err(format!(
+            "热键格式无效：{}（示例：Ctrl+Shift+P，留空表示禁用）",
+            new_cfg.hotkey.summon
+        ));
+    }
+
     save_config_state(&app, new_cfg.clone())?;
+
+    if touches_hotkey {
+        crate::hotkey::reconfigure(&app);
+    }
+    if touches_tray {
+        crate::tray::set_visible(&app, new_cfg.appearance.show_tray_icon);
+    }
     Ok(new_cfg)
 }
 

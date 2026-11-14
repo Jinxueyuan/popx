@@ -119,9 +119,16 @@ fn show_actions(
         return;
     };
 
-    let w = (actions.len() as i32) * ACTION_SLOT + BAR_PADDING;
-    let h = BAR_HEIGHT;
-
+    // 三种布局的窗口尺寸：竖排按列高，折叠只占前 5 个槽位（+1 个展开按钮）
+    let n = actions.len() as i32;
+    let (w, h) = match cfg.appearance.popup_layout.as_str() {
+        "vertical" => (BAR_HEIGHT, n * ACTION_SLOT + BAR_PADDING),
+        "collapsing" => {
+            let slots = if n > 5 { 5 + 1 } else { n };
+            (slots * ACTION_SLOT + BAR_PADDING, BAR_HEIGHT)
+        }
+        _ => (n * ACTION_SLOT + BAR_PADDING, BAR_HEIGHT),
+    };
     let monitor = match monitor_at(anchor) {
         Some(m) => m,
         None => {

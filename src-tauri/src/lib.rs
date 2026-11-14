@@ -37,7 +37,39 @@ fn init_logging() {
 pub fn run() {
     init_logging();
 
+    // 配置与 AppState 必须在 Builder::build（创建窗口）之前就绪：
+    // 窗口里的页面一加载就可能 invoke get_config，那时 setup 还没跑。
+    let (cfg, first_run) = config::load(&util::config_file());
+    if first_run {
+        // 首启：创建配置目录并落盘一份默认配置
+        std::fs::create_dir_all(util::config_dir()).ok();
+        config::save(&util::config_file(), &cfg).ok();
+    }
+    let registry = extensions::scan();
+    tracing::info!(
+        "extensions: {} loaded, {} errors",
+        registry.extensions.len(),
+        registry.errors.len()
+    );
+
     tauri::Builder::default()
+        .manage(AppState {
+            config: parking_lot::RwLock::new(Arc::new(cfg)),
+            config_path: util::config_file(),
+            first_run,
+            last_selection: parking_lot::Mutex::new(None),
+            recent_apps: parking_lot::Mutex::new(Default::default()),
+            recent_triggers: parking_lot::Mutex::new(Default::default()),
+            popup_visible: std::sync::atomic::AtomicBool::new(false),
+            popup_rect: parking_lot::Mutex::new((0, 0, 0, 0)),
+            popup_actions: parking_lot::Mutex::new(Vec::new()),
+            popup_highlight: std::sync::atomic::AtomicUsize::new(0),
+            extensions: parking_lot::Mutex::new(registry),
+            ai_task: parking_lot::Mutex::new(None),
+            ai_last: parking_lot::Mutex::new(None),
+            ai_result: parking_lot::Mutex::new(None),
+            last_anchor: parking_lot::Mutex::new((0, 0)),
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             settings_window::show(app);
         }))
@@ -47,36 +79,6 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let (cfg, first_run) = config::load(&util::config_file());
-            if first_run {
-                // 首启：创建配置目录并落盘一份默认配置
-                std::fs::create_dir_all(util::config_dir()).ok();
-                config::save(&util::config_file(), &cfg).ok();
-            }
-            let summon_hotkey = cfg.hotkey.summon.clone();
-            let registry = extensions::scan();
-            tracing::info!(
-                "extensions: {} loaded, {} errors",
-                registry.extensions.len(),
-                registry.errors.len()
-            );
-            app.manage(AppState {
-                config: parking_lot::RwLock::new(Arc::new(cfg)),
-                config_path: util::config_file(),
-                first_run,
-                last_selection: parking_lot::Mutex::new(None),
-                recent_apps: parking_lot::Mutex::new(Default::default()),
-                recent_triggers: parking_lot::Mutex::new(Default::default()),
-                popup_visible: std::sync::atomic::AtomicBool::new(false),
-                popup_rect: parking_lot::Mutex::new((0, 0, 0, 0)),
-                popup_actions: parking_lot::Mutex::new(Vec::new()),
-                popup_highlight: std::sync::atomic::AtomicUsize::new(0),
-                extensions: parking_lot::Mutex::new(registry),
-                ai_task: parking_lot::Mutex::new(None),
-                ai_last: parking_lot::Mutex::new(None),
-                ai_result: parking_lot::Mutex::new(None),
-                last_anchor: parking_lot::Mutex::new((0, 0)),
-            });
             tray::init(app.handle())?;
             popup::init(app.handle());
             ai_panel::init(app.handle());
@@ -89,12 +91,12 @@ pub fn run() {
             selection::start_detector(app.handle().clone(), rx);
 
             // 唤起热键（Ctrl+Shift+P）：解析失败/被占用只告警，不影响启动
-            hotkey::start(&summon_hotkey);
+            hotkey::configure_and_start(app.handle());
 
-            if first_run {
+            if app.state::<AppState>().first_run {
                 settings_window::show(app.handle());
             }
-            tracing::info!("popx started (first_run={first_run})");
+            tracing::info!("popx started");
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -1,5 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { PhysicalSize } from "@tauri-apps/api/dpi";
 
 interface ActionDef {
   id: string;
@@ -52,9 +54,27 @@ const ICONS: Record<string, string> = {
 
 const bar = document.getElementById("bar") as HTMLDivElement;
 
+/** 动作槽位与窗口内边距（与 Rust 侧 ACTION_SLOT / BAR_PADDING 保持一致）。 */
+const ACTION_SLOT = 36;
+const BAR_PADDING = 8;
+const BAR_HEIGHT = 44;
+/** 折叠模式默认显示的动作数。 */
+const COLLAPSED_COUNT = 5;
+
+/** 最近一次 show 的负载（展开时用它重渲染 / 重算窗口宽度）。 */
+let current: ShowPayload | null = null;
+/** 折叠状态：每次 popup://show 重置为 true。 */
+let collapsed = true;
+
 async function main() {
-  await listen<ShowPayload>("popup://show", (ev) => render(ev.payload));
+  await listen<ShowPayload>("popup://show", (ev) => show(ev.payload));
   await listen<HighlightPayload>("popup://highlight", (ev) => setHighlight(ev.payload.index));
+}
+
+function show(p: ShowPayload) {
+  current = p;
+  collapsed = true;
+  render();
 }
 
 /** 键盘模式高亮：只保留一个 .active。 */
@@ -63,30 +83,62 @@ function setHighlight(index: number) {
   items.forEach((el, i) => el.classList.toggle("active", i === index));
 }
 
-function render(p: ShowPayload) {
+/** 折叠模式下是否有被隐藏的动作。 */
+function isCollapsedOverflow(p: ShowPayload): boolean {
+  return p.layout === "collapsing" && collapsed && p.actions.length > COLLAPSED_COUNT;
+}
+
+function makeButton(a: ActionDef): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.className = "action";
+  btn.title = a.title;
+  if (a.icon.includes("/") || a.icon.includes("\\")) {
+    // 扩展图标：绝对路径 → asset 协议 URL
+    const img = document.createElement("img");
+    img.className = "icon-img";
+    img.src = convertFileSrc(a.icon);
+    btn.appendChild(img);
+  } else {
+    btn.innerHTML = ICONS[a.icon] ?? "";
+  }
+  if (a.hotkey) {
+    const kbd = document.createElement("span");
+    kbd.className = "kbd";
+    kbd.textContent = a.hotkey.toUpperCase();
+    btn.appendChild(kbd);
+  }
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    invoke("run_action", { id: a.id }).catch(console.error);
+  };
+  return btn;
+}
+
+function render() {
+  const p = current;
+  if (!p) return;
+
+  bar.className = "bar";
+  if (p.layout === "vertical") bar.classList.add("vertical");
+  if (p.layout === "collapsing") bar.classList.add("collapsing");
+  bar.dataset.size = p.iconSize;
+
+  const overflow = isCollapsedOverflow(p);
+  const visible = overflow ? p.actions.slice(0, COLLAPSED_COUNT) : p.actions;
+
   bar.innerHTML = "";
-  for (const a of p.actions) {
+  for (const a of visible) {
+    bar.appendChild(makeButton(a));
+  }
+  if (overflow) {
+    // 展开按钮复用 "more" 图标；展开后窗口变宽，无需收起按钮（点外部自然消失）
     const btn = document.createElement("button");
-    btn.className = "action";
-    btn.title = a.title;
-    if (a.icon.includes("/") || a.icon.includes("\\")) {
-      // 扩展图标：绝对路径 → asset 协议 URL
-      const img = document.createElement("img");
-      img.className = "icon-img";
-      img.src = convertFileSrc(a.icon);
-      btn.appendChild(img);
-    } else {
-      btn.innerHTML = ICONS[a.icon] ?? "";
-    }
-    if (a.hotkey) {
-      const kbd = document.createElement("span");
-      kbd.className = "kbd";
-      kbd.textContent = a.hotkey.toUpperCase();
-      btn.appendChild(kbd);
-    }
+    btn.className = "action expand";
+    btn.title = "...";
+    btn.innerHTML = ICONS.more ?? "";
     btn.onclick = (e) => {
       e.stopPropagation();
-      invoke("run_action", { id: a.id }).catch(console.error);
+      expand();
     };
     bar.appendChild(btn);
   }
@@ -97,6 +149,17 @@ function render(p: ShowPayload) {
     void bar.offsetWidth;
     bar.classList.add("animate");
   }
+}
+
+/** 折叠 → 展开：渲染全部动作，并把窗口宽度拉到整条。 */
+function expand(): void {
+  if (!current) return;
+  collapsed = false;
+  render();
+  const w = BAR_PADDING + current.actions.length * ACTION_SLOT;
+  getCurrentWindow()
+    .setSize(new PhysicalSize(w, BAR_HEIGHT))
+    .catch(console.error);
 }
 
 main();

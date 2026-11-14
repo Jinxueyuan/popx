@@ -5,7 +5,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::Manager;
 
 pub fn init(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let enabled = app.state::<AppState>().config().enabled;
+    let cfg = app.state::<AppState>().config();
+    let enabled = cfg.enabled;
+    let show_tray_icon = cfg.appearance.show_tray_icon;
 
     let open_settings = MenuItem::with_id(app, "open_settings", "打开设置", true, None::<&str>)?;
     let pause = CheckMenuItem::with_id(
@@ -26,7 +28,7 @@ pub fn init(app: &tauri::AppHandle) -> tauri::Result<()> {
         .build()?;
 
     let pause_item = pause.clone();
-    let _tray = TrayIconBuilder::with_id("main")
+    let tray = TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().expect("no app icon").clone())
         .tooltip("popx")
         .menu(&menu)
@@ -54,7 +56,28 @@ pub fn init(app: &tauri::AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
+    // 配置里关掉托盘图标时首次启动即隐藏（可从设置页重新开启）
+    if !show_tray_icon {
+        if let Err(e) = tray.set_visible(false) {
+            tracing::warn!("tray: set_visible(false) failed: {e}");
+        }
+    }
+
     Ok(())
+}
+
+/// 显示/隐藏托盘图标（设置页「显示托盘图标」调用）。
+///
+/// `app.tray_by_id` 每次现查，不需要额外 static 保活。
+pub fn set_visible(app: &tauri::AppHandle, visible: bool) {
+    match app.tray_by_id("main") {
+        Some(tray) => {
+            if let Err(e) = tray.set_visible(visible) {
+                tracing::warn!("tray: set_visible({visible}) failed: {e}");
+            }
+        }
+        None => tracing::warn!("tray: icon 'main' not found"),
+    }
 }
 
 pub fn set_enabled(app: &tauri::AppHandle, enabled: bool) {

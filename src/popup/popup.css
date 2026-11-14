@@ -85,4 +85,37 @@ body {
   pointer-events: none;
 }
 
-/* 折叠/竖排布局 M4 接入，这里只做 horizontal */
+/* 图标大小（窗口槽位固定 36，只改视觉密度） */
+.bar[data-size="s"] .action svg,
+.bar[data-size="s"] .icon-img {
+  width: 14px;
+  height: 14px;
+}
+
+.bar[data-size="l"] .action svg,
+.bar[data-size="l"] .icon-img {
+  width: 20px;
+  height: 20px;
+}
+
+/* 竖排：窗口 44 宽 × (n*36+8) 高，按钮纵向铺满 */
+.bar.vertical {
+  flex-direction: column;
+  justify-content: center;
+  height: 100vh;
+  width: auto;
+  padding: 4px 0;
+}
+
+.bar.vertical .action {
+  width: 100%;
+}
+
+/* 折叠布局的展开按钮 */
+.bar.collapsing .action.expand {
+  opacity: 0.75;
+}
+
+.bar.collapsing .action.expand:hover {
+  opacity: 1;
+}

@@ -85,10 +85,17 @@ fn handle_output(app: &tauri::AppHandle, out: Output) {
         Output::None => {}
         Output::Gesture(g) => handle_gesture(app, g),
         Output::DismissPopup => {
-            crate::popup::hide(app);
+            dismiss_popups(app);
             tracing::debug!("dismiss popup");
         }
     }
+}
+
+/// 关闭所有浮窗（弹条 + AI 面板）。两者共用 popup_visible，任一时刻只有一个可见，
+/// 因此两次 hide 都是幂等的。
+fn dismiss_popups(app: &tauri::AppHandle) {
+    crate::popup::hide(app);
+    crate::ai_panel::hide(app);
 }
 
 /// 弹条可见时的键盘事件处理（钩子已决定是否吞键，这里只做副作用）。
@@ -100,7 +107,7 @@ fn handle_popup_key(app: &tauri::AppHandle, detector: &mut Detector, ev: Keyboar
     match ev.vk {
         // Esc：关闭弹条
         0x1B => {
-            crate::popup::hide(app);
+            dismiss_popups(app);
             tracing::debug!("popup: esc → hide");
         }
         // 字母：命中 hotkey 才执行（未命中的字母钩子已透传，这里只关弹条）
@@ -113,7 +120,7 @@ fn handle_popup_key(app: &tauri::AppHandle, detector: &mut Detector, ev: Keyboar
                 .map(|(_, index)| *index);
             match index {
                 Some(index) => run_action_by_index(app, index),
-                None => crate::popup::hide(app),
+                None => dismiss_popups(app),
             }
         }
         // 回车：执行当前高亮项

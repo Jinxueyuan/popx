@@ -168,3 +168,196 @@ pub fn set_extension_enabled(app: AppHandle, id: String, enabled: bool) -> Resul
     }
     save_config_state(&app, cfg)
 }
+
+/// provider 可写负载（key 只写不读；id 空则新建）
+#[derive(serde::Deserialize)]
+pub struct ProviderInput {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+/// name → id slug：小写，非字母数字转 '-'，连续分隔符合并、去首尾。
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in name.chars().flat_map(|c| c.to_lowercase()) {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let id = out.trim_matches('-');
+    if id.is_empty() {
+        "provider".to_string()
+    } else {
+        id.to_string()
+    }
+}
+
+#[tauri::command]
+pub fn save_ai_provider(
+    app: AppHandle,
+    provider: ProviderInput,
+) -> Result<serde_json::Value, String> {
+    let mut cfg = (*app.state::<AppState>().config()).clone();
+
+    let name = provider.name.trim().to_string();
+    let base_url = provider.base_url.trim().to_string();
+    let mut models: Vec<String> = Vec::new();
+    for m in provider.models {
+        let m = m.trim().to_string();
+        if !m.is_empty() && !models.contains(&m) {
+            models.push(m);
+        }
+    }
+
+    let id = if provider.id.trim().is_empty() {
+        let base = slugify(&name);
+        let mut candidate = base.clone();
+        let mut n = 2;
+        while cfg.ai.providers.iter().any(|p| p.id == candidate) {
+            candidate = format!("{base}-{n}");
+            n += 1;
+        }
+        candidate
+    } else {
+        provider.id.trim().to_string()
+    };
+
+    // key: Some 非空 → 写入；Some 空 → 删除；None → 不动
+    match provider.api_key {
+        Some(k) if !k.trim().is_empty() => {
+            crate::ai::save_api_key(&id, k.trim())?;
+        }
+        Some(_) => {
+            crate::ai::delete_api_key(&id);
+        }
+        None => {}
+    }
+
+    let out = config::AiProvider {
+        id: id.clone(),
+        name,
+        base_url,
+        models,
+    };
+    match cfg.ai.providers.iter_mut().find(|p| p.id == id) {
+        Some(p) => *p = out.clone(),
+        None => cfg.ai.providers.push(out.clone()),
+    }
+    save_config_state(&app, cfg)?;
+
+    serde_json::to_value(&out).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_ai_provider(app: AppHandle, id: String) -> Result<(), String> {
+    let mut cfg = (*app.state::<AppState>().config()).clone();
+    cfg.ai.providers.retain(|p| p.id != id);
+    crate::ai::delete_api_key(&id);
+
+    // 引用该 provider 的动作清空绑定（enabled 保持）
+    for action in [
+        &mut cfg.ai.actions.translate,
+        &mut cfg.ai.actions.polish,
+        &mut cfg.ai.actions.explain,
+        &mut cfg.ai.actions.summarize,
+    ] {
+        if action.provider_id == id {
+            action.provider_id.clear();
+            action.model.clear();
+        }
+    }
+    save_config_state(&app, cfg)
+}
+
+#[tauri::command]
+pub async fn test_ai_provider(
+    app: AppHandle,
+    provider_id: String,
+    model: String,
+) -> Result<String, String> {
+    let cfg = (*app.state::<AppState>().config()).clone();
+    let provider = cfg
+        .ai
+        .providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| format!("provider 不存在：{provider_id}"))?;
+    let key = crate::ai::read_api_key(&provider.id).unwrap_or_default();
+    crate::ai::api::chat(
+        &provider.base_url,
+        &key,
+        model.trim(),
+        "You are a test.",
+        "Reply with the single word: ok",
+        0.1,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn get_ai_providers(app: AppHandle) -> Vec<serde_json::Value> {
+    let cfg = (*app.state::<AppState>().config()).clone();
+    cfg.ai
+        .providers
+        .iter()
+        .filter_map(|p| serde_json::to_value(p).ok())
+        .collect()
+}
+
+/// 取最近一次 AI 结果文本。
+fn ai_result_text(app: &AppHandle) -> Result<String, String> {
+    app.state::<AppState>()
+        .ai_result
+        .lock()
+        .clone()
+        .ok_or_else(|| "no result".to_string())
+}
+
+#[tauri::command]
+pub fn ai_copy_result(app: AppHandle) -> Result<(), String> {
+    let text = ai_result_text(&app)?;
+    if crate::clipboard::set_text(&text) {
+        Ok(())
+    } else {
+        Err("clipboard set failed".into())
+    }
+}
+
+/// 把结果粘贴回去替换原选区（含 sleep，放到独立线程，避免阻塞主线程）。
+#[tauri::command]
+pub fn ai_replace_selection(app: AppHandle) -> Result<(), String> {
+    let text = ai_result_text(&app)?;
+    std::thread::spawn(move || {
+        if let Err(e) = crate::actions::replace_selection(&app, &text) {
+            tracing::warn!("ai replace selection failed: {e}");
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ai_retry(app: AppHandle) -> Result<(), String> {
+    let (kind, text) = app
+        .state::<AppState>()
+        .ai_last
+        .lock()
+        .clone()
+        .ok_or_else(|| "nothing to retry".to_string())?;
+    crate::ai_panel::launch(&app, kind, text)
+}
+
+#[tauri::command]
+pub fn hide_ai_panel(app: AppHandle) -> Result<(), String> {
+    crate::ai_panel::hide(&app);
+    Ok(())
+}

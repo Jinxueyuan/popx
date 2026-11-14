@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# mock AI 冒烟测试的运行时日志
+test/mock-requests.log

@@ -1,4 +1,6 @@
 mod actions;
+mod ai;
+mod ai_panel;
 mod clipboard;
 mod commands;
 mod config;
@@ -70,9 +72,14 @@ pub fn run() {
                 popup_actions: parking_lot::Mutex::new(Vec::new()),
                 popup_highlight: std::sync::atomic::AtomicUsize::new(0),
                 extensions: parking_lot::Mutex::new(registry),
+                ai_task: parking_lot::Mutex::new(None),
+                ai_last: parking_lot::Mutex::new(None),
+                ai_result: parking_lot::Mutex::new(None),
+                last_anchor: parking_lot::Mutex::new((0, 0)),
             });
             tray::init(app.handle())?;
             popup::init(app.handle());
+            ai_panel::init(app.handle());
 
             // 全局鼠标/键盘低级钩子 + 手势状态机
             let (tx, rx) = std::sync::mpsc::channel();
@@ -108,7 +115,15 @@ pub fn run() {
             commands::get_extensions,
             commands::install_extension,
             commands::uninstall_extension,
-            commands::set_extension_enabled
+            commands::set_extension_enabled,
+            commands::save_ai_provider,
+            commands::delete_ai_provider,
+            commands::test_ai_provider,
+            commands::get_ai_providers,
+            commands::ai_copy_result,
+            commands::ai_replace_selection,
+            commands::ai_retry,
+            commands::hide_ai_panel
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -25,6 +25,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 dirs = "7"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 uiautomation = { version = "0.25", default-features = false, features = ["control", "pattern", "input"] }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
@@ -36,6 +37,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Memory",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_Security_Credentials",
   "Win32_System_Com",
   "Win32_System_Ole",
   "Win32_UI_Accessibility",

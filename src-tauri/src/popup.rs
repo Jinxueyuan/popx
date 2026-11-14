@@ -18,14 +18,19 @@ const ANCHOR_GAP: i32 = 6;
 
 /// setup 时调用：给 popup 窗口补不抢焦点样式。
 pub fn init(app: &tauri::AppHandle) {
-    let Some(win) = app.get_webview_window("popup") else {
-        tracing::warn!("popup: window not found");
+    apply_noactivate_style(app, "popup");
+}
+
+/// 给指定窗口补不抢焦点样式（不激活 + 工具窗口 + 置顶）。
+pub(crate) fn apply_noactivate_style(app: &tauri::AppHandle, label: &str) {
+    let Some(win) = app.get_webview_window(label) else {
+        tracing::warn!("{label}: window not found");
         return;
     };
     let hwnd = match win.hwnd() {
         Ok(h) => windows::Win32::Foundation::HWND(h.0),
         Err(e) => {
-            tracing::warn!("popup: hwnd unavailable: {e}");
+            tracing::warn!("{label}: hwnd unavailable: {e}");
             return;
         }
     };
@@ -39,7 +44,7 @@ pub fn init(app: &tauri::AppHandle) {
 
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if ex == 0 {
-            tracing::warn!("popup: GetWindowLongPtrW returned 0 (ex style may be unreadable)");
+            tracing::warn!("{label}: GetWindowLongPtrW returned 0 (ex style may be unreadable)");
         }
         SetWindowLongPtrW(
             hwnd,
@@ -56,7 +61,7 @@ pub fn init(app: &tauri::AppHandle) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         ) {
-            tracing::warn!("popup: SetWindowPos failed: {e}");
+            tracing::warn!("{label}: SetWindowPos failed: {e}");
         }
     }
 }
@@ -169,6 +174,7 @@ fn show_actions(
         state.popup_highlight.store(0, Ordering::Relaxed);
         *state.popup_rect.lock() = (pos.0, pos.1, pos.0 + w, pos.1 + h);
         *state.popup_actions.lock() = actions;
+        *state.last_anchor.lock() = anchor;
     }
 
     // 键盘回调只读快照：先写表再置 visible，避免回调看到弹条可见但表为空。
@@ -230,7 +236,7 @@ pub fn hide(app: &tauri::AppHandle) {
 }
 
 /// 点所在显示器的物理矩形与工作区。
-fn monitor_at(point: (i32, i32)) -> Option<Monitor> {
+pub(crate) fn monitor_at(point: (i32, i32)) -> Option<Monitor> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,

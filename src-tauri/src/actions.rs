@@ -45,6 +45,10 @@ pub enum ActionKind {
         stdin: bool,
         output: String,
     },
+    /// AI 动作（M6b）：异步请求，结果在 ai-panel 显示
+    Ai {
+        kind: crate::ai::prompt::AiKind,
+    },
     More,
 }
 
@@ -77,6 +81,32 @@ pub fn default_actions() -> Vec<ActionDef> {
     ]
 }
 
+/// 已启用的 AI 动作（不并入 default_actions：AI 由配置开关驱动，不是固定内置集）。
+///
+/// 只要 `enabled == true` 就出现，与 provider 是否配置好无关——未配置时点击给出引导。
+pub fn ai_actions(cfg: &Config) -> Vec<ActionDef> {
+    use crate::ai::prompt::AiKind;
+
+    let actions = &cfg.ai.actions;
+    [
+        (AiKind::Translate, &actions.translate, "ai-translate", 'y'),
+        (AiKind::Polish, &actions.polish, "ai-polish", 'p'),
+        (AiKind::Explain, &actions.explain, "ai-explain", 'e'),
+        (AiKind::Summarize, &actions.summarize, "ai-summarize", 'z'),
+    ]
+    .into_iter()
+    .filter(|(_, action_cfg, _, _)| action_cfg.enabled)
+    .map(|(kind, _, icon, hotkey)| ActionDef {
+        id: format!("ai::{}", kind.key()),
+        icon: icon.to_string(),
+        title: kind.label().to_string(),
+        hotkey: Some(hotkey),
+        kind: ActionKind::Ai { kind },
+        context: ContextReq::IfNotEmpty,
+    })
+    .collect()
+}
+
 /// 上下文标志（popup 采集时算好传入）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SelectionCtx {
@@ -87,13 +117,16 @@ pub struct SelectionCtx {
     pub has_selection: bool,
 }
 
-/// 有效动作列表 = 默认集 + 扩展动作 - disabled + order 重排 + 上下文过滤
+/// 有效动作列表 = 默认集 + AI 动作 + 扩展动作 - disabled + order 重排 + 上下文过滤
 /// （"builtin::more" 永远保留在末尾）。
 pub fn effective_actions(cfg: &Config, registry: &Registry, ctx: &SelectionCtx) -> Vec<ActionDef> {
     let mut v: Vec<ActionDef> = default_actions()
         .into_iter()
         .filter(|a| !cfg.actions.disabled.iter().any(|d| d == &a.id))
         .collect();
+
+    // AI 动作插在 builtin 之后（id 自然参与 order 重排）
+    v.extend(ai_actions(cfg));
 
     // 扩展动作追加在 builtin 之后（扩展自身顺序 = 扫描顺序）
     v.extend(extension_actions(cfg, registry));
@@ -278,6 +311,11 @@ pub fn execute(
                 std::time::Duration::from_secs(10),
             )
         }
+        ActionKind::Ai { kind } => {
+            let sel = need_sel()?;
+            // 只负责发起（异步），不阻塞调用线程
+            crate::ai_panel::launch(app, *kind, sel.text.clone())
+        }
         ActionKind::More => {
             crate::settings_window::show(app);
             Ok(())
@@ -391,7 +429,7 @@ fn trim_command_output(bytes: &[u8]) -> String {
 }
 
 /// insertion：把变换后的文本粘贴回去替换原选区；按配置恢复剪贴板。
-fn replace_selection(app: &tauri::AppHandle, transformed: &str) -> Result<(), String> {
+pub(crate) fn replace_selection(app: &tauri::AppHandle, transformed: &str) -> Result<(), String> {
     let restore_after = app.state::<AppState>().config().clipboard.restore_after_paste;
     let snapshot = if restore_after {
         Some(crate::clipboard::snapshot())
@@ -503,6 +541,41 @@ mod tests {
         let ctx = SelectionCtx::default();
         let actions = effective_actions(&cfg, &Registry::default(), &ctx);
         assert_eq!(ids(&actions), vec![MORE_ID]);
+    }
+
+    #[test]
+    fn ai_actions_follow_enabled() {
+        let mut cfg = cfg_with(&[], &[]);
+        cfg.ai.actions.translate.enabled = true;
+        cfg.ai.actions.summarize.enabled = true;
+
+        let got = ai_actions(&cfg);
+        assert_eq!(ids(&got), vec!["ai::translate", "ai::summarize"]);
+        assert_eq!(got[0].icon, "ai-translate");
+        assert_eq!(got[1].icon, "ai-summarize");
+        assert_eq!(got[0].hotkey, Some('y'));
+        assert_eq!(got[1].hotkey, Some('z'));
+        assert_eq!(got[0].context, ContextReq::IfNotEmpty);
+        assert!(matches!(
+            got[0].kind,
+            ActionKind::Ai {
+                kind: crate::ai::prompt::AiKind::Translate
+            }
+        ));
+
+        // 无选区（粘贴弹条）不出现；有选区时出现且 more 仍恒尾
+        let none = effective_actions(&cfg, &Registry::default(), &SelectionCtx::default());
+        assert_eq!(ids(&none), vec![MORE_ID]);
+
+        let ctx = SelectionCtx {
+            has_selection: true,
+            ..Default::default()
+        };
+        let actions = effective_actions(&cfg, &Registry::default(), &ctx);
+        let got = ids(&actions);
+        assert!(got.contains(&"ai::translate"));
+        assert!(got.contains(&"ai::summarize"));
+        assert_eq!(got.last(), Some(&MORE_ID));
     }
 
     #[test]

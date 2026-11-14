@@ -49,6 +49,14 @@ pub struct AppState {
     pub popup_highlight: std::sync::atomic::AtomicUsize,
     /// 已加载的扩展注册表（M5；安装/卸载后重扫）
     pub extensions: Mutex<crate::extensions::Registry>,
+    /// 在途 AI 请求（M6b）；新请求会 abort 旧的
+    pub ai_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// 最近一次 AI 请求参数（供重试）
+    pub ai_last: Mutex<Option<(crate::ai::prompt::AiKind, String)>>,
+    /// 最近一次 AI 结果（复制/替换原文用）
+    pub ai_result: Mutex<Option<String>>,
+    /// 最近一次弹条/面板的锚点（供 AI 面板定位）
+    pub last_anchor: Mutex<(i32, i32)>,
 }
 
 impl AppState {

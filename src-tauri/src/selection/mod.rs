@@ -297,6 +297,7 @@ fn on_captured(
     anchor: (i32, i32),
     keyboard_mode: bool,
 ) -> bool {
+    let t0 = std::time::Instant::now();
     let text = text.trim();
     if text.is_empty() {
         record(app, process, "no-selection");
@@ -328,6 +329,7 @@ fn on_captured(
         std::thread::sleep(Duration::from_millis(u64::from(delay)));
     }
     crate::popup::show(app, &capture, anchor, keyboard_mode);
+    tracing::debug!("popup show latency: {:?}", t0.elapsed());
     true
 }
 

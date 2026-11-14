@@ -23,6 +23,15 @@ cd src-tauri && cargo test   # 单元测试
 
 Rust 环境：MSVC 工具链（rustup-msvc + VS Build Tools）。
 
+## 发布/打包
+
+```bash
+npm run tauri build            # release 构建（产物：src-tauri/target/release/popx.exe）
+npm run package:portable       # 便携包：dist-portable/ + popx-<版本>-portable.zip（含示例扩展）
+```
+
+NSIS/MSI 安装包需从 GitHub 下载 WiX/NSIS 工具链；若网络不可达，使用便携包（解压即用，免安装）。
+
 ## 数据目录
 
 | 路径 | 内容 |

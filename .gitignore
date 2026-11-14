@@ -25,3 +25,10 @@ dist-ssr
 
 # mock AI 冒烟测试的运行时日志
 test/mock-requests.log
+
+# 便携打包产物
+dist-portable
+popx-*-portable.zip
+test/mock.out.log
+test/mock.err.log
+dev.out.log

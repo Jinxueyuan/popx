@@ -1,0 +1,121 @@
+html,
+body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font: 12px system-ui, sans-serif;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100vh;
+  padding: 0 4px;
+  box-sizing: border-box;
+  background: rgba(43, 43, 43, 0.92);
+  border-radius: 8px;
+  color: #eee;
+  transform-origin: center bottom;
+}
+
+.bar.animate {
+  animation: pop 150ms ease-out;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.action {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #eee;
+  cursor: pointer;
+  padding: 0;
+}
+
+.action:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.action:active {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* 键盘模式高亮（←/→ 切换） */
+.action.active {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.action svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 扩展图标（来自扩展目录，经 asset 协议加载） */
+.icon-img {
+  width: 18px;
+  height: 18px;
+}
+
+/* 快捷键角标 */
+.kbd {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font-size: 8px;
+  line-height: 1;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* 图标大小（窗口槽位固定 36，只改视觉密度） */
+.bar[data-size="s"] .action svg,
+.bar[data-size="s"] .icon-img {
+  width: 14px;
+  height: 14px;
+}
+
+.bar[data-size="l"] .action svg,
+.bar[data-size="l"] .icon-img {
+  width: 20px;
+  height: 20px;
+}
+
+/* 竖排：窗口 44 宽 × (n*36+8) 高，按钮纵向铺满 */
+.bar.vertical {
+  flex-direction: column;
+  justify-content: center;
+  height: 100vh;
+  width: auto;
+  padding: 4px 0;
+}
+
+.bar.vertical .action {
+  width: 100%;
+}
+
+/* 折叠布局的展开按钮 */
+.bar.collapsing .action.expand {
+  opacity: 0.75;
+}
+
+.bar.collapsing .action.expand:hover {
+  opacity: 1;
+}

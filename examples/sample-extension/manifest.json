@@ -1,0 +1,29 @@
+{
+  "popx_version": 1,
+  "id": "com.popx.sample",
+  "name": "popx 示例扩展",
+  "version": "1.0.0",
+  "author": "popx",
+  "description": "演示 url 与 insertion 两类动作",
+  "actions": [
+    {
+      "id": "ddg",
+      "title": "DuckDuckGo 搜索",
+      "icon": "assets/ddg.svg",
+      "type": "url",
+      "template": "https://duckduckgo.com/?q={selection}",
+      "hotkey": "d"
+    },
+    {
+      "id": "reverse",
+      "title": "反转文本",
+      "icon": "assets/reverse.svg",
+      "type": "insertion",
+      "command": "powershell.exe",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/reverse.ps1"],
+      "stdin": true,
+      "output": "paste",
+      "hotkey": "r"
+    }
+  ]
+}
